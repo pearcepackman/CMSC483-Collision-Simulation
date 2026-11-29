@@ -227,3 +227,17 @@ Two more GIFs for the README and the slides, both exported from the replay of th
 ```
 
 Each export is 601 images and takes about 75 s on the RX 9060 XT. The before/after GIF is two 640x360 exports at speed 0.6 (one with `--color plain --no-bloom`) put side by side with ffmpeg's `hstack` filter.
+
+## Nov 29: Benchmark harness (#20)
+
+Every speedup plot in the talk now comes from one script, `scripts/bench.py`. It runs `planet_sim --bench` for every combination of backend, particle count, thread count and schedule, repeats the whole set a few times in rounds, and writes one row per run to a CSV with the machine it ran on: CPU model, core count, GPU, which build of `planet_sim`, git commit. A second command turns the CSV into plots. So every number can be traced to a run, and anyone can rerun it.
+
+The first sweep ran on Kyle's laptop (an Intel Core Ultra 7 155H, under WSL): 105 runs of the gravity-only cloud from 1,000 to 16,000 particles in about 3 minutes. Gravity checks every pair, so the time per step goes up about 4x each time N doubles:
+
+![Time per step against N](figures/fig_bench_time_vs_n.png)
+
+The speedup is the interesting part, because it's poor. 2 threads are 1.91 times faster than one at 16,000 particles (95% efficiency), but 16 threads only reach 6.0 times (38%), while Pearce's 6-core Ryzen reached 98% efficiency on 6 threads (#19). At 1,000 particles, 22 threads are even 1.8 times slower than one thread:
+
+![OpenMP speedup and efficiency](figures/fig_bench_speedup.png)
+
+We think the laptop's chip is the main reason, but we haven't tested it directly. It mixes 6 fast cores with 10 slower efficiency cores, and the gravity loop splits the particles evenly across threads (`schedule(static)`), so the threads on slow cores finish last and everyone waits for them. WSL also hides the real core layout. For the slow 22-thread runs at small N, the cost of starting and syncing that many threads and the threads competing for WSL's 11 "cores" are both possible; we haven't separated them. This is a lesson about measuring parallel speedup: the same code scales almost perfectly on one machine and poorly on another, which is why the harness records the hardware with every row. The final scaling plots (#34) will come from Pearce's PC, and the scheduling study in #35 can check whether a dynamic schedule helps on chips like this one.
