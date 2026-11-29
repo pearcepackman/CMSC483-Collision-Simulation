@@ -54,7 +54,7 @@ The first plan ran in milestones M0 to M6 plus the viewer. On Nov 20 we re-plann
 |---|---|
 | M0 to M2: build, CI, serial physics, first collision | Done: gravity, leapfrog, planets with relaxation, soft-sphere contact with heat, scenario files, frame output and video, an energy log that counts every term, conservation tests and a CI smoke collision |
 | Parallel backends so far | Done: OpenMP gravity (~6x on 6 cores), grid contact (33x faster than all pairs at 32k particles), a first GPU kernel, and the live viewer with serial/OpenMP/GPU switching |
-| F1: Fast + measured (Nov 27) | In progress. Done: float + tiled GPU kernel with contact and heat in the kernel (1.1 ms per step at 4,000 particles vs 52.5 ms serial). Left: parallel grid contact with OpenMP, benchmark harness |
+| F1: Fast + measured (Nov 27) | In progress. Done: float + tiled GPU kernel with contact and heat in the kernel (1.1 ms per step at 4,000 particles vs 52.5 ms serial) and the benchmark harness (`scripts/bench.py`: a CSV row per run with the hardware it ran on, and plots). Left: parallel grid contact with OpenMP |
 | F2: Showpiece (Dec 6) | In progress. Done: layered planets with iron cores, the glow viewer with heat and material colors, impact analysis (remnant, disk, escaping mass), replay of recorded runs and video export. Left: Theia-style impact, Barnes-Hut tree gravity, scaling plots |
 | F3: Presentation (Dec 10) | Not started: slides, final README and demo video, Q&A rehearsal |
 
@@ -127,6 +127,16 @@ Compare all-pairs contact with the grid (one thread, planets of 1k to 32k partic
 ./build/release/bench_contact 32000
 ```
 
+Sweep `planet_sim --bench` over backends, N and thread counts, and plot the results (one CSV row per run, with the CPU, GPU and git commit it ran on; repeats are interleaved in rounds):
+
+```bash
+.venv/bin/python scripts/bench.py run -o bench/results/mysweep.csv --n 1000,2000,4000,8000 \
+    --backends serial,omp --threads 1,2,4,6 --repeats 3 --label "my machine"
+.venv/bin/python scripts/bench.py plot bench/results/mysweep.csv -o plots/
+```
+
+`--config configs/head_on.cfg --steps 200` times a real collision instead of the cloud, `--backends hip --gpu-precision float,double` adds the GPU, and `--schedules static,dynamic` sets `OMP_SCHEDULE` for loops written with `schedule(runtime)`.
+
 Run on the GPU (needs ROCm and a supported AMD GPU; setup in [docs/tooling.md](docs/tooling.md)):
 
 ```bash
@@ -186,7 +196,7 @@ src/        simulator source (particles, physics, backends, CLI)
 viewer/     planet_view, the live 3D window (raylib)
 tests/      GoogleTest suites: physics correctness and backend agreement
 docs/       progress log with screenshots, design notes, tooling decisions, kickstart guide
-scripts/    render.py (frames to video), plot_energy.py (energy plot) and their tests; benchmark scripts [coming]
+scripts/    render.py (frames to video), plot_energy.py (energy plot), bench.py (benchmark sweeps and plots), analyze_impact.py, make_video.py and their tests
 configs/    impact scenarios: head_on.cfg, smash.cfg, smoke.cfg (CI); grazing and Theia-like [coming]
 bench/      micro-benchmarks (bench_gravity, bench_contact) and committed results
 ```

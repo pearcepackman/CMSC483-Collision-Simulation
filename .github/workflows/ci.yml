@@ -202,6 +202,16 @@ jobs:
           test "${PIPESTATUS[0]}" -eq 0
           # unittest's own skip markers only, so a test or path named "skipped" can't trip it.
           if grep -qE '\.\.\. skipped|skipped=' unittest.log; then echo "a test was skipped"; exit 1; fi
+      # Benchmark harness (#20) against the real planet_sim: a tiny sweep must parse every
+      # bench line and the plot step must find both figures in it. Not a timing check
+      # (CI machines vary); it catches a bench line or CSV format that drifted.
+      - name: Benchmark harness on the real planet_sim (tiny sweep and plot)
+        run: |
+          python scripts/bench.py run -o bench_ci.csv --planet-sim ./build/dev/planet_sim \
+            --n 200,400 --backends serial,omp --threads 1,2 --steps 3 --repeats 2 --label CI
+          mkdir -p bench_plots
+          python scripts/bench.py plot bench_ci.csv -o bench_plots --title "CI sweep"
+          test -s bench_plots/time_vs_n.png && test -s bench_plots/speedup.png
       - name: Render a real run (steps 0, 10, 20, 30, 40 -> 5 frames)
         run: |
           ./build/dev/planet_sim --scenario cloud --n 500 --steps 40 --output-every 10 --out frames/cloud
@@ -241,6 +251,8 @@ jobs:
             smoke_energy.png
             smoke_impact.png
             smoke_impact.csv
+            bench_ci.csv
+            bench_plots/
           if-no-files-found: ignore
 
   # HIP GPU backend (#24). GitHub's runners have no GPU, so this compiles the HIP code
