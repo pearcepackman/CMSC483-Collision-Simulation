@@ -134,6 +134,8 @@ KeyResult set_run_key(const std::string &key, const std::string &val, Config *cf
         ok = parse_double(val, &sp.contact_k);
     } else if (key == "contact_c") {
         ok = parse_double(val, &sp.contact_c);
+    } else if (key == "bh_theta") {
+        ok = parse_double(val, &sp.bh_theta);
     } else if (key == "steps") {
         ok = parse_int(val, &cfg->steps);
     } else if (key == "output_every") {
@@ -237,6 +239,10 @@ const char *run_settings_error(const Config &c) {
     }
     if (sp.contact_c < 0.0) {
         return "contact_c must be >= 0 (a negative damper adds energy)";
+    }
+    if (sp.bh_theta < 0.0 || sp.bh_theta > 1.5) {
+        return "bh_theta must be from 0 (the exact all-pairs sum) to 1.5 (beyond that "
+               "Barnes-Hut forces are off by tens of percent)";
     }
     if (c.relax_ke_threshold < 0.0 || c.relax_max_steps < 0 || c.relax_drag < 0.0) {
         return "relax_ke_threshold, relax_max_steps and relax_drag must be >= 0";

@@ -16,7 +16,7 @@ void compute_accelerations(Particles &p, const SimParams &params, Backend backen
     if (params.contact_enabled) {
         // Also sets heat_rate. The omp backend splits contact across threads too (#27), so
         // "serial" stays one thread for the whole step and "omp" parallelizes all of it.
-        if (backend == BACKEND_OMP) {
+        if (backend == BACKEND_OMP || backend == BACKEND_BH) {
             compute_contact_grid_omp(p, params);
         } else {
             compute_contact_grid(p, params);

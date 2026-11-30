@@ -55,7 +55,7 @@ The first plan ran in milestones M0 to M6 plus the viewer. On Nov 20 we re-plann
 | M0 to M2: build, CI, serial physics, first collision | Done: gravity, leapfrog, planets with relaxation, soft-sphere contact with heat, scenario files, frame output and video, an energy log that counts every term, conservation tests and a CI smoke collision |
 | Parallel backends so far | Done: OpenMP gravity (~6x on 6 cores), grid contact (33x faster than all pairs at 32k particles), a first GPU kernel, and the live viewer with serial/OpenMP/GPU switching |
 | F1: Fast + measured (Nov 27) | Done: float + tiled GPU kernel with contact and heat in the kernel (1.1 ms per step at 4,000 particles vs 52.5 ms serial) and the benchmark harness (`scripts/bench.py`: a CSV row per run with the hardware it ran on, and plots), and grid contact on OpenMP threads (about 13x at 64k particles on 16 threads on the laptop, with a dynamic schedule) |
-| F2: Showpiece (Dec 6) | In progress. Done: layered planets with iron cores, the glow viewer with heat and material colors, impact analysis (remnant, disk, escaping mass), replay of recorded runs and video export, and the Theia-style and grazing impact scenarios (a 2.0% disk in the Theia run). Left: Barnes-Hut tree gravity, scaling plots |
+| F2: Showpiece (Dec 6) | In progress. Done: layered planets with iron cores, the glow viewer with heat and material colors, impact analysis (remnant, disk, escaping mass), replay of recorded runs and video export, the Theia-style and grazing impact scenarios (a 2.0% disk in the Theia run), and Barnes-Hut tree gravity (`--backend bh`: 27x faster than all pairs at 128k particles on 16 threads, with a scheduling study). Left: scaling plots |
 | F3: Presentation (Dec 10) | Not started: slides, final README and demo video, Q&A rehearsal |
 
 Full plan: [PLAN.md](PLAN.md).
@@ -87,7 +87,7 @@ GoogleTest downloads automatically during the first configure.
 ```bash
 planet_sim --scenario orbit|figure8|cloud [--n N] [--seed S]   # built-in setups, no files needed
 planet_sim --config configs/head_on.cfg --out frames/run       # planets from a scenario file
-           [--backend serial|omp|hip] [--steps N] [--dt h] [--output-every k]
+           [--backend serial|omp|hip|bh] [--steps N] [--dt h] [--output-every k]
 planet_sim --scenario cloud --n 10000 --backend omp --bench    # one "bench ..." timing line
 ```
 

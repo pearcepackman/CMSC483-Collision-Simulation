@@ -10,4 +10,8 @@ struct SimParams {
     bool contact_enabled = false; // false = gravity only (e.g. the two-body orbit test)
     double contact_k = 0.0;       // contact spring stiffness
     double contact_c = 0.0;       // contact damping coefficient
+    // Barnes-Hut opening angle (--backend bh, #35): a tree node of side s counts as one
+    // mass when s < bh_theta * its distance. Unlike the fields above this default is a
+    // real value: 0.5 is the usual choice (docs/notes.md has the measured error).
+    double bh_theta = 0.5;
 };

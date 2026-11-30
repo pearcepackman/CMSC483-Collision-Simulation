@@ -41,7 +41,7 @@ bool takes_value(const char *flag) {
 const char *cli_usage() {
     return "usage: planet_sim (--config <file> | --scenario orbit|figure8|cloud [--n N] "
            "[--seed S])\n"
-           "                  [--backend serial|omp|hip] [--steps N] [--dt h] [--out <dir>]\n"
+           "                  [--backend serial|omp|hip|bh] [--steps N] [--dt h] [--out <dir>]\n"
            "                  [--output-every k] [--gpu-precision float|double] [--bench] "
            "[--help]\n"
            "  --config        scenario file (flags given here override it); needs the config\n"
@@ -91,7 +91,7 @@ bool parse_cli(int argc, const char *const *argv, CliOptions *opts, std::string 
             opts->out_dir = value;
         } else if (std::strcmp(flag, "--backend") == 0) {
             if (!backend_from_name(value, &opts->backend)) {
-                *error = std::string("unknown backend '") + value + "' (serial, omp or hip)";
+                *error = std::string("unknown backend '") + value + "' (serial, omp, hip or bh)";
                 return false;
             }
             if (!backend_available(opts->backend)) { // compute_gravity would abort

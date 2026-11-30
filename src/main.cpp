@@ -92,7 +92,8 @@ int run(const CliOptions &cli) {
     // Report what actually ran (opts, not cli), so a wrong setup can't print a right label.
     // CPU threads computing gravity: OpenMP's team, 1 for serial, 0 for the GPU (so a
     // script grouping by thread count can't mistake a GPU run for a 1-thread CPU run).
-    const int threads = opts.backend == BACKEND_OMP      ? omp_get_max_threads()
+    const int threads = opts.backend == BACKEND_OMP || opts.backend == BACKEND_BH
+                            ? omp_get_max_threads()
                         : opts.backend == BACKEND_SERIAL ? 1
                                                          : 0;
     if (cli.bench) {

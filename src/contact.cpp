@@ -1,8 +1,8 @@
 #include "contact.hpp"
 
 #include <cmath>
-#include <cstdlib>
 
+#include "gravity.hpp"
 #include "grid.hpp"
 
 // Same loop shape as gravity_serial.cpp: each particle sums the push from every other,
@@ -293,6 +293,5 @@ void compute_contact_grid_omp(Particles &p, const SimParams &params, std::size_t
 }
 
 bool contact_schedule_from_env() {
-    const char *env = std::getenv("OMP_SCHEDULE");
-    return env != nullptr && env[0] != '\0';
+    return omp_schedule_from_env(); // the same rule as the gravity loops (gravity.hpp)
 }

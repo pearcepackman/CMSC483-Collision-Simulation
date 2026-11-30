@@ -16,7 +16,7 @@
 #include "util.hpp"
 
 TEST(Backend, NamesRoundTrip) {
-    const Backend all[] = {BACKEND_SERIAL, BACKEND_OMP, BACKEND_HIP};
+    const Backend all[] = {BACKEND_SERIAL, BACKEND_OMP, BACKEND_HIP, BACKEND_BH};
     for (Backend b : all) {
         Backend parsed = BACKEND_SERIAL;
         ASSERT_TRUE(backend_from_name(backend_name(b), &parsed)) << backend_name(b);
@@ -25,6 +25,7 @@ TEST(Backend, NamesRoundTrip) {
     EXPECT_STREQ(backend_name(BACKEND_SERIAL), "serial");
     EXPECT_STREQ(backend_name(BACKEND_OMP), "omp");
     EXPECT_STREQ(backend_name(BACKEND_HIP), "hip");
+    EXPECT_STREQ(backend_name(BACKEND_BH), "bh");
 }
 
 TEST(Backend, UnknownNameIsRejected) {
@@ -57,12 +58,13 @@ TEST(StubsDeathTest, NotImplementedAborts) {
 TEST(Backend, AvailableMatchesBuild) {
     EXPECT_TRUE(backend_available(BACKEND_SERIAL));
     EXPECT_TRUE(backend_available(BACKEND_OMP));
+    EXPECT_TRUE(backend_available(BACKEND_BH));
 #ifdef SIM_HAVE_HIP
     EXPECT_TRUE(backend_available(BACKEND_HIP));
 #else
     EXPECT_FALSE(backend_available(BACKEND_HIP));
 #endif
-    EXPECT_FALSE(backend_available(static_cast<Backend>(3)));
+    EXPECT_FALSE(backend_available(static_cast<Backend>(99)));
 }
 
 #ifndef SIM_HAVE_HIP
@@ -84,5 +86,5 @@ TEST(StubsDeathTest, GravityUnknownBackendAborts) {
     Particles p;
     p.resize(2);
     SimParams params;
-    EXPECT_DEATH(compute_gravity(p, params, static_cast<Backend>(3)), "unknown backend");
+    EXPECT_DEATH(compute_gravity(p, params, static_cast<Backend>(99)), "unknown backend");
 }
