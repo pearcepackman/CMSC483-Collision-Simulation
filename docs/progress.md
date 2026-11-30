@@ -8,7 +8,7 @@ Hardware for every number below: AMD Ryzen 5 7600X (6 cores, 12 threads), AMD Ra
 
 Two planets made of particles collide. The same O(N²) gravity runs on three backends (serial, OpenMP, HIP on the GPU), and the live viewer lets you switch between them mid-collision. Before building the viewer we picked its look with a quick browser prototype running a JavaScript port of the same physics.
 
-Still to do: contact on threads (#27), faster GPU kernels (#32 float, #26 tiling, #30 keeping data on the GPU), the glow look (#47), polished videos from the viewer (#49) and the full scaling plots (#34).
+Still to do: faster GPU kernels (#32 float, #26 tiling, #30 keeping data on the GPU), the glow look (#47), polished videos from the viewer (#49) and the full scaling plots (#34).
 
 ## Oct 22: Build, CI and test setup (#1, #39, #40)
 
@@ -241,3 +241,17 @@ The speedup is the interesting part, because it's poor. 2 threads are 1.91 times
 ![OpenMP speedup and efficiency](figures/fig_bench_speedup.png)
 
 We think the laptop's chip is the main reason, but we haven't tested it directly. It mixes 6 fast cores with 10 slower efficiency cores, and the gravity loop splits the particles evenly across threads (`schedule(static)`), so the threads on slow cores finish last and everyone waits for them. WSL also hides the real core layout. For the slow 22-thread runs at small N, the cost of starting and syncing that many threads and the threads competing for WSL's 11 "cores" are both possible; we haven't separated them. This is a lesson about measuring parallel speedup: the same code scales almost perfectly on one machine and poorly on another, which is why the harness records the hardware with every row. The final scaling plots (#34) will come from Pearce's PC, and the scheduling study in #35 can check whether a dynamic schedule helps on chips like this one.
+
+## Nov 29: Contact on threads (#27)
+
+Contact is now parallel too. Before, `--backend omp` ran gravity on all threads but contact on one, so the more threads we added, the more of each step was contact waiting on a single core (Amdahl's law). Now `--backend omp` splits contact across threads as well, and `--backend serial` stays one thread for the whole step, so the two are a fair comparison.
+
+Each particle's cell is found on threads, and each thread computes the contact forces for its share of the particles. As with gravity, each particle adds up its own neighbors, so no two threads write the same particle and nothing needs locks. The threaded results are identical to the one-thread grid, and ThreadSanitizer finds no data races. We tried sorting the particles into cells on threads too, but combining every thread's counts cost more than the sort itself, so that part stays on one thread; it is about 5% of the threaded contact time.
+
+We also copy the particles into cell order before the loop, so a particle's neighbors sit next to each other in memory. On one thread that alone makes contact 1.3 times faster at 64,000 particles.
+
+On Kyle's laptop the threaded contact reaches about 13 times the one-thread speed at 64,000 particles on 16 threads. We compared four ways of handing out the particles to threads. With 4 threads or fewer they all perform the same. At 8 and 16 threads, handing out chunks of 64 particles as threads become free (`dynamic,64`, now the default) or in shrinking chunks (`guided`) takes 1.2 to 1.4 times less time than splitting the particles evenly up front (`static`) at 64,000 particles. Cells hold uneven numbers of particles and this laptop mixes fast and slow cores, so with an even split the slowest thread holds everyone up. Every line is measured against the same one-thread time; the curves start a little above "ideal" because of the cell-order copy:
+
+![Grid contact speedup by schedule](figures/fig_contact_omp_schedules.png)
+
+A mistake in our first measurement is worth knowing about. The benchmark switched between thread counts on every call, and OpenMP has to reshape its team of threads each time, which cost up to 4 ms per call and made 16 threads look like 6 to 9 times instead of 10 to 13. Real runs keep one thread count, so the benchmark now times each call right after one with the same count. 22 threads are still much slower than 16, the same as for gravity on this machine (#20). The final scaling numbers will come from Pearce's PC (#34).

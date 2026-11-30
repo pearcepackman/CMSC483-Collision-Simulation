@@ -310,9 +310,8 @@ TEST(Contact, ClusterHeatRateSumsEveryPairOnce) {
     }
     EXPECT_NEAR(sum, expected, 1e-12 * expected);
 
-    // Through compute_accelerations with the OpenMP backend: contact is still the same
-    // serial loop on every backend, so this only checks that OpenMP gravity leaves
-    // heat_rate alone. It becomes a real check when contact gets an OpenMP version (#23).
+    // Through compute_accelerations with the OpenMP backend, which runs the OpenMP grid
+    // contact (#27): the threaded rates must equal the serial ones.
     compute_accelerations(q, params, BACKEND_OMP);
     for (std::size_t i = 0; i < p.size(); ++i) {
         EXPECT_NEAR(q.heat_rate[i], p.heat_rate[i], 1e-12 * expected) << "particle " << i;

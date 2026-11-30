@@ -32,11 +32,11 @@ std::size_t cell_table_size(std::size_t n) {
     return size;
 }
 
-void build_cell_list(const Particles &p, double cell_size, std::size_t table_size, CellList &grid) {
+// Sizes grid's arrays for n particles and table_size slots (they only grow).
+static void prepare(CellList &grid, std::size_t n, double cell_size, std::size_t table_size) {
     // A size that isn't a power of two would still stay in bounds, but the mask would
     // leave some slots unused and pile particles into the rest.
     assert(table_size > 0 && (table_size & (table_size - 1)) == 0);
-    const std::size_t n = p.size();
     grid.cell_size = cell_size;
     grid.table_size = table_size;
     grid.cx.resize(n);
@@ -44,23 +44,55 @@ void build_cell_list(const Particles &p, double cell_size, std::size_t table_siz
     grid.cz.resize(n);
     grid.slot.resize(n);
     grid.order.resize(n);
-    grid.start.assign(table_size + 1, 0);
+}
 
-    // Counting sort by slot: count each slot, turn counts into start positions, place.
+// Particle i's cell coordinates and slot.
+static void locate(const Particles &p, CellList &grid, std::size_t i) {
+    grid.cx[i] = cell_coord(p.x[i], grid.cell_size);
+    grid.cy[i] = cell_coord(p.y[i], grid.cell_size);
+    grid.cz[i] = cell_coord(p.z[i], grid.cell_size);
+    grid.slot[i] = cell_slot(grid.cx[i], grid.cy[i], grid.cz[i], grid.table_size);
+}
+
+// Counting sort of particles 0..n-1 by grid.slot: count each slot, turn counts into start
+// positions, place. Going through i in increasing order keeps each slot's particles in
+// index order. O(n + table_size), one thread.
+static void sort_by_slot(CellList &grid, std::size_t n) {
+    grid.start.assign(grid.table_size + 1, 0);
     for (std::size_t i = 0; i < n; ++i) {
-        grid.cx[i] = cell_coord(p.x[i], cell_size);
-        grid.cy[i] = cell_coord(p.y[i], cell_size);
-        grid.cz[i] = cell_coord(p.z[i], cell_size);
-        grid.slot[i] = cell_slot(grid.cx[i], grid.cy[i], grid.cz[i], table_size);
         ++grid.start[grid.slot[i] + 1];
     }
-    for (std::size_t s = 0; s < table_size; ++s) {
+    for (std::size_t s = 0; s < grid.table_size; ++s) {
         grid.start[s + 1] += grid.start[s];
     }
-    // start[s] is now where slot s begins. Place each particle at its slot's cursor;
-    // going through i in increasing order keeps each slot's particles in index order.
     grid.cursor.assign(grid.start.begin(), grid.start.end() - 1);
     for (std::size_t i = 0; i < n; ++i) {
         grid.order[grid.cursor[grid.slot[i]]++] = i;
     }
+}
+
+void build_cell_list(const Particles &p, double cell_size, std::size_t table_size, CellList &grid) {
+    const std::size_t n = p.size();
+    prepare(grid, n, cell_size, table_size);
+    for (std::size_t i = 0; i < n; ++i) {
+        locate(p, grid, i);
+    }
+    sort_by_slot(grid, n);
+}
+
+void build_cell_list_omp(const Particles &p, double cell_size, std::size_t table_size,
+                         CellList &grid) {
+    const std::size_t n = p.size();
+    prepare(grid, n, cell_size, table_size);
+    // Each particle's cell and slot are independent: split them across threads. Each i
+    // writes only its own entries.
+#pragma omp parallel for schedule(static) default(none) shared(p, grid, n)
+    for (std::size_t i = 0; i < n; ++i) {
+        locate(p, grid, i);
+    }
+    // The counting sort stays on one thread. A first version gave every thread its own
+    // row of table_size counts, but clearing and combining those rows costs threads x
+    // table_size (2N to 4N slots each), so it was slower than this at 8 threads and up
+    // (docs/notes.md); one thread doing O(N) increments is cheap next to the contact loop.
+    sort_by_slot(grid, n);
 }

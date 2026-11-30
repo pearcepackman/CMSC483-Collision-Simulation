@@ -123,6 +123,7 @@ planet-collision/
 │   ├── test_render.py       ← its unit tests (python -m unittest discover scripts)
 │   ├── requirements.txt     ← pinned numpy, matplotlib, imageio-ffmpeg
 │   ├── plot_energy.py
+│   ├── plot_contact_schedules.py ← speedup by OpenMP schedule from bench_contact's CSV
 │   ├── analyze_impact.py    ← remnant, disk, reimpacting and escaping mass
 │   ├── make_video.py        ← planet_view --export images → MP4 / GIF
 │   └── bench.py             ← run benchmarks, make speedup graphs

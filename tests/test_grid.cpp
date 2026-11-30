@@ -2,9 +2,13 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <random>
+#include <string>
 #include <vector>
+
+#include <omp.h>
 
 #include "contact.hpp"
 #include "diagnostics.hpp"
@@ -363,4 +367,209 @@ TEST(GridContact, ShortCollisionMatchesBruteForceRun) {
     EXPECT_LT(worst_x, 1e-10); // planet radius ~0.5
     EXPECT_LT(worst_v, 1e-9);  // speeds ~1
     EXPECT_NEAR(total_heat(grid), total_heat(brute), 1e-10 * total_heat(brute));
+}
+
+// ---- OpenMP grid build and contact (#27) ----
+
+namespace {
+
+// Sets the OpenMP thread count for one test and puts the old one back afterwards.
+// Dynamic adjustment is turned off so the team really has n threads; the constructor
+// checks that it does, so a 4-thread test can't quietly run on one thread (for example
+// under OMP_THREAD_LIMIT=1) and pass without testing anything.
+struct ThreadCount {
+    int saved;
+    int saved_dynamic;
+    explicit ThreadCount(int n) : saved(omp_get_max_threads()), saved_dynamic(omp_get_dynamic()) {
+        omp_set_dynamic(0);
+        omp_set_num_threads(n);
+        int team = 0;
+#pragma omp parallel default(none) shared(team)
+        {
+#pragma omp single
+            team = omp_get_num_threads();
+        }
+        EXPECT_EQ(team, n) << "OpenMP gave a smaller team than the test asked for";
+    }
+    ~ThreadCount() {
+        omp_set_num_threads(saved);
+        omp_set_dynamic(saved_dynamic);
+    }
+};
+
+void expect_same_grid(const CellList &a, const CellList &b) {
+    EXPECT_EQ(a.table_size, b.table_size);
+    EXPECT_EQ(a.start, b.start);
+    EXPECT_EQ(a.order, b.order);
+    EXPECT_EQ(a.cx, b.cx);
+    EXPECT_EQ(a.cy, b.cy);
+    EXPECT_EQ(a.cz, b.cz);
+    EXPECT_EQ(a.slot, b.slot);
+}
+
+// Runs compute_contact_grid and compute_contact_grid_omp on copies of base (with nonzero
+// starting accelerations and stale heat rates, which both must add to / overwrite) and
+// checks they agree within 1e-12 of the largest force and heat rate. Each particle is
+// summed by one thread in the same order as the serial loop, so they should in fact be
+// identical; the tolerance follows the project rule for comparing backends.
+void expect_omp_matches_serial(const Particles &base, std::size_t table_size = 0) {
+    Particles a = base, b = base;
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        a.ax[i] = b.ax[i] = 0.25 * static_cast<double>(i % 7);
+        a.heat_rate[i] = b.heat_rate[i] = 7.0;
+    }
+    compute_contact_grid(a, contact_params(), table_size);
+    compute_contact_grid_omp(b, contact_params(), table_size);
+    double f_max = 0.0, q_max = 0.0;
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        f_max = std::fmax(f_max, std::fabs(a.ax[i]) + std::fabs(a.ay[i]) + std::fabs(a.az[i]));
+        q_max = std::fmax(q_max, std::fabs(a.heat_rate[i]));
+    }
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        EXPECT_LE(std::fabs(a.ax[i] - b.ax[i]), 1e-12 * f_max) << "particle " << i;
+        EXPECT_LE(std::fabs(a.ay[i] - b.ay[i]), 1e-12 * f_max) << "particle " << i;
+        EXPECT_LE(std::fabs(a.az[i] - b.az[i]), 1e-12 * f_max) << "particle " << i;
+        EXPECT_LE(std::fabs(a.heat_rate[i] - b.heat_rate[i]), 1e-12 * q_max) << "particle " << i;
+    }
+}
+
+} // namespace
+
+TEST(GridOmp, ParallelBuildIsTheSameGrid) {
+    // Same start, order, cell coordinates and slots as the serial build for any thread
+    // count, including more threads than particles and tables so small that most cells
+    // share a slot.
+    Particles two_planets = squeezed_planet(Vec3{-0.45, 0.0, 0.0}, 1);
+    append(two_planets, squeezed_planet(Vec3{0.45, 0.02, -0.01}, 2));
+    const Particles sets[] = {two_planets, cloud(300, 2.0, Vec3{-3e4, 7e3, -12.5}, 0.05, 0.15, 21),
+                              cloud(3, 1.0, Vec3{0, 0, 0}, 0.1, 0.1, 22), Particles{}};
+    const int thread_counts[] = {1, 2, 3, 4, 7};
+    for (const Particles &p : sets) {
+        const std::size_t tables[] = {1, 2, 64, cell_table_size(p.size())};
+        for (std::size_t table : tables) {
+            CellList serial;
+            build_cell_list(p, 0.2, table, serial);
+            for (int threads : thread_counts) {
+                SCOPED_TRACE(::testing::Message()
+                             << "n " << p.size() << ", table " << table << ", threads " << threads);
+                ThreadCount use(threads);
+                CellList parallel;
+                build_cell_list_omp(p, 0.2, table, parallel);
+                expect_same_grid(serial, parallel);
+            }
+        }
+    }
+}
+
+TEST(GridOmp, ReusedGridWorksWithFewerThreadsAndParticles) {
+    // One CellList built with 7 threads and 300 particles, then with 2 threads and 5
+    // particles: no stale counts or entries may survive.
+    CellList reused;
+    {
+        ThreadCount use(7);
+        build_cell_list_omp(cloud(300, 2.0, Vec3{0, 0, 0}, 0.05, 0.1, 23), 0.2, 1024, reused);
+    }
+    Particles small = cloud(5, 2.0, Vec3{0, 0, 0}, 0.05, 0.1, 24);
+    ThreadCount use(2);
+    build_cell_list_omp(small, 0.2, 16, reused);
+    CellList fresh;
+    build_cell_list(small, 0.2, 16, fresh);
+    expect_same_grid(fresh, reused);
+}
+
+TEST(GridOmp, ContactMatchesTheSerialGrid) {
+    Particles planet = squeezed_planet(Vec3{0.2, -0.1, 0.3}, 1);
+    shake(planet, 0.5, 7);
+    Particles two = squeezed_planet(Vec3{-0.45, 0.0, 0.0}, 1);
+    Particles other = squeezed_planet(Vec3{0.45, 0.02, -0.01}, 2);
+    shake(two, 0.1, 8);
+    shake(other, 0.1, 9);
+    append(two, other);
+    Particles mixed = cloud(400, 2.0, Vec3{0.0, 0.0, 0.0}, 0.01, 0.2, 11);
+    const int thread_counts[] = {1, 4, 3};
+    for (int threads : thread_counts) {
+        SCOPED_TRACE(threads);
+        ThreadCount use(threads);
+        expect_omp_matches_serial(planet);
+        expect_omp_matches_serial(two);
+        expect_omp_matches_serial(mixed);
+        expect_omp_matches_serial(mixed, 1); // every cell in one slot
+        expect_omp_matches_serial(cloud(2, 0.1, Vec3{0, 0, 0}, 0.1, 0.1, 16));  // < threads
+        expect_omp_matches_serial(cloud(10, 1.0, Vec3{0, 0, 0}, 0.0, 0.0, 18)); // radius 0
+        Particles none;
+        compute_contact_grid_omp(none, contact_params()); // nothing to do, and no crash
+    }
+}
+
+TEST(GridOmp, ScheduleComesFromOmpScheduleOnlyWhenSet) {
+    // The contact loop follows OMP_SCHEDULE when it is set and uses its own default
+    // (dynamic, 64) otherwise. Either way it must leave the program's runtime schedule
+    // alone, which other schedule(runtime) loops read.
+    const char *saved = std::getenv("OMP_SCHEDULE");
+    std::string saved_value = saved ? saved : "";
+    omp_sched_t saved_kind;
+    int saved_chunk = 0;
+    omp_get_schedule(&saved_kind, &saved_chunk);
+    Particles p = cloud(50, 1.0, Vec3{0, 0, 0}, 0.1, 0.1, 25);
+
+    unsetenv("OMP_SCHEDULE");
+    EXPECT_FALSE(contact_schedule_from_env());
+    setenv("OMP_SCHEDULE", "", 1);
+    EXPECT_FALSE(contact_schedule_from_env()); // empty counts as unset
+    setenv("OMP_SCHEDULE", "guided", 1);
+    EXPECT_TRUE(contact_schedule_from_env());
+
+    for (const char *env : {"", "guided"}) {
+        SCOPED_TRACE(env);
+        setenv("OMP_SCHEDULE", env, 1);
+        omp_set_schedule(omp_sched_guided, 7);
+        compute_contact_grid_omp(p, contact_params());
+        omp_sched_t kind;
+        int chunk = 0;
+        omp_get_schedule(&kind, &chunk);
+        EXPECT_EQ(kind, omp_sched_guided);
+        EXPECT_EQ(chunk, 7);
+    }
+
+    omp_set_schedule(saved_kind, saved_chunk);
+    if (saved) {
+        setenv("OMP_SCHEDULE", saved_value.c_str(), 1);
+    } else {
+        unsetenv("OMP_SCHEDULE");
+    }
+}
+
+TEST(GridOmp, OmpBackendCollisionMatchesSerial) {
+    // 20 full steps of two small planets colliding with the omp backend (OpenMP gravity
+    // and OpenMP contact) against the serial backend, at 4 threads. Under ThreadSanitizer
+    // (CI's tsan job) this is the test that runs every new parallel loop.
+    Particles p = squeezed_planet(Vec3{-0.45, 0.0, 0.0}, 1);
+    Particles q = squeezed_planet(Vec3{0.45, 0.02, -0.01}, 2);
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        p.vx[i] = 1.0;
+        q.vx[i] = -1.0;
+    }
+    append(p, q);
+    SimParams params = contact_params();
+    ThreadCount use(4);
+    Particles serial = p, omp = p;
+    compute_accelerations(serial, params, BACKEND_SERIAL);
+    compute_accelerations(omp, params, BACKEND_OMP);
+    for (int step = 0; step < 20; ++step) {
+        leapfrog_step(serial, params, BACKEND_SERIAL);
+        leapfrog_step(omp, params, BACKEND_OMP);
+    }
+    ASSERT_GT(total_heat(serial), 1e-4); // the planets really collided
+    double worst_x = 0.0, worst_v = 0.0;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        worst_x = std::fmax(worst_x, std::fabs(serial.x[i] - omp.x[i]));
+        worst_x = std::fmax(worst_x, std::fabs(serial.y[i] - omp.y[i]));
+        worst_x = std::fmax(worst_x, std::fabs(serial.z[i] - omp.z[i]));
+        worst_v = std::fmax(worst_v, std::fabs(serial.vx[i] - omp.vx[i]));
+        worst_v = std::fmax(worst_v, std::fabs(serial.vy[i] - omp.vy[i]));
+        worst_v = std::fmax(worst_v, std::fabs(serial.vz[i] - omp.vz[i]));
+    }
+    EXPECT_LT(worst_x, 1e-10); // planet radius ~0.5
+    EXPECT_LT(worst_v, 1e-9);  // speeds ~1
+    EXPECT_NEAR(total_heat(omp), total_heat(serial), 1e-10 * total_heat(serial));
 }
