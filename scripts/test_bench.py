@@ -10,6 +10,7 @@ import contextlib
 import csv
 import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -522,6 +523,42 @@ class BenchTest(unittest.TestCase):
         med = bench.medians(bench.load_results([self.write_results("m.csv", self.sweep_rows())]))
         key = (series(backend="serial", threads=1, schedule=""), 2000)
         self.assertAlmostEqual(med[key], 1e-9 * 2000 * 2000)
+
+    def test_summaries_mean_and_standard_deviation(self):
+        # The plots draw the mean with the sample standard deviation (the rubric asks for
+        # the mean and the square root of the variance over several runs per size).
+        rows = [{"backend": "omp", "n": 1000, "threads": 2, "schedule": "static",
+                 "repeat": rep, "seconds_per_step": t} for rep, t in ((1, 1.0), (2, 2.0), (3, 6.0))]
+        rows.append({"backend": "serial", "n": 1000, "threads": 1, "seconds_per_step": 4.0})
+        stats = bench.summaries(bench.load_results([self.write_results("s.csv", rows)]))
+        mean, sd = stats[(series(threads=2), 1000)]
+        self.assertAlmostEqual(mean, 3.0)  # not the median, 2.0
+        self.assertAlmostEqual(sd, math.sqrt(7.0))  # sum of squares 14 over n - 1 = 2
+        self.assertEqual(stats[(series(backend="serial", threads=1, schedule=""), 1000)],
+                         (4.0, 0.0))  # one repeat: no spread
+
+    def test_speedup_errors_add_in_quadrature(self):
+        stats = {(series(threads=1), 1000): (8.0, 0.8), (series(threads=4), 1000): (2.0, 0.1),
+                 (series(threads=4), 2000): (1.0, 0.1)}  # no 1-thread run at 2000: no curve
+        errors = bench.speedup_errors(stats)
+        self.assertEqual(list(errors), [(series(threads=0), 1000)])
+        curve = errors[(series(threads=0), 1000)]
+        # S = 8 / 2 = 4, relative errors 10% and 5%: 4 * sqrt(0.01 + 0.0025).
+        self.assertAlmostEqual(curve[4], 4.0 * math.sqrt(0.01 + 0.0025))
+        self.assertAlmostEqual(curve[1], math.sqrt(0.02))  # T1 / T1, both errors count
+
+    def test_breakdown_means(self):
+        rows = [{"backend": "omp", "n": 4000, "threads": 8, "schedule": "", "repeat": rep + 1,
+                 "seconds_per_step": total, "gravity_seconds_per_step": g,
+                 "contact_seconds_per_step": c}
+                for rep, (total, g, c) in enumerate([(1.0, 0.5, 0.3), (2.0, 0.6, 0.2),
+                                                     (3.0, 0.9, 0.9)])]
+        got = bench.breakdown_means(bench.load_results([self.write_results("bm.csv", rows)]))
+        g, c, rest, sd = got[(series(threads=8, schedule=""), 4000)]
+        self.assertAlmostEqual(g, 2.0 / 3.0)
+        self.assertAlmostEqual(c, 1.4 / 3.0)
+        self.assertAlmostEqual(rest, 2.0 - 2.0 / 3.0 - 1.4 / 3.0)
+        self.assertAlmostEqual(sd, 1.0)  # totals 1, 2, 3
 
     def test_medians_keep_pinning_and_steps_apart(self):
         rows = [{"backend": "omp", "n": 1000, "threads": 2, "schedule": "static",

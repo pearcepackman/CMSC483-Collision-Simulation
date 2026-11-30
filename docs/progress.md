@@ -314,3 +314,23 @@ Strong scaling (the same problem on more threads): 1.9x on 2 threads, 3.1 to 3.3
 Amdahl's law in practice. planet_sim now times gravity and contact separately in every step, and `--serial-contact` puts contact back on one thread, as before #27. On the head-on collision's 4,000 particles, contact is only 7.8% of a serial step. Make gravity 5.6 times faster with 16 threads and the same one-thread contact becomes 36.5% of the step; make it 24 times faster with Barnes-Hut and contact is 71.5%. Putting contact on threads too makes the whole step 1.48 times faster for all pairs and 2.66 times faster for Barnes-Hut:
 
 ![Where the step time goes](figures/fig_step_breakdown.png)
+
+## Nov 30: Final scaling results on the GPU machine (#34, #35)
+
+The final graphs for the talk, measured on Pearce's PC (Ryzen 5 7600X and RX 9060 XT) with 3 repeats of every run. Every point now shows the mean with the standard deviation as an error bar, as the course asks.
+
+![Time per step against N on every backend](figures/fig_pc_time_vs_n.png)
+
+From 1,000 to 100,000 particles, all-pairs gravity grows as N²: double N and the time goes up four times. The GPU in single precision is 216 times faster than one CPU core at 64,000 particles. Barnes-Hut, which groups far-away particles, beats all pairs on the same 6 cores by 26 times at 100,000.
+
+![OpenMP strong scaling with the Amdahl fit](figures/fig_pc_speedup.png)
+
+OpenMP is 100% efficient up to one thread per core (6.09x on 6 cores), and the second hardware thread on each core adds nothing. The Amdahl fit puts the serial part at 2.5%, against 10% on Kyle's laptop with its mixed fast and slow cores.
+
+![Where the step time goes](figures/fig_pc_breakdown.png)
+
+Amdahl's law in our own program: with contact left on one thread, it takes 24% of an OpenMP step and 52% of a Barnes-Hut step. Threading it made those steps 1.3 and 1.8 times faster. The GPU does the whole step, contact included, in under a millisecond.
+
+![Barnes-Hut on the CPU against all pairs on the GPU](figures/fig_pc_crossover.png)
+
+Better algorithm or better hardware? Barnes-Hut on 6 CPU cores only beats the GPU at 1,000 particles. Its gap to the GPU shrinks as N grows (1.5x at 128,000), so the tree would win somewhere past a million particles, if the trend holds.

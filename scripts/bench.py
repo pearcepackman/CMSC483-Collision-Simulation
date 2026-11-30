@@ -45,8 +45,9 @@ run
   uncommitted changes (other edits don't change what's timed).
 
 plot
-  Takes the median over repeats of each setting (backend, threads, schedule, precision,
-  N, pinning, steps, workload and label) and writes, when the data allows:
+  Takes the mean and standard deviation over the repeats of each setting (backend,
+  threads, schedule, precision, N, pinning, steps, workload and label), and draws the
+  mean with the standard deviation as error bars, and writes, when the data allows:
     OUTDIR/time_vs_n.png   seconds per step against N, log-log, one line per backend,
                            thread count and precision (needs 2+ values of N, so a
                            config workload, which has one N, never appears here)
@@ -61,7 +62,7 @@ plot
   --threads keeps only those OpenMP thread counts in time_vs_n and breakdown (e.g.
   serial + 3 thread counts + 2 GPU precisions is already 6), and --backends and --n
   keep only those backends and particle counts in every plot. It warns
-  if one label mixes git commits or CPUs, since their medians would be blended.
+  if one label mixes git commits or CPUs, since their repeats would be blended.
 
 Exit codes: 0 ok, 1 a run failed or bad input, 2 bad command line.
 Needs scripts/requirements.txt (numpy, matplotlib) for plot; run needs only Python.
@@ -517,6 +518,36 @@ def medians(rows):
     return {k: statistics.median(v) for k, v in groups.items()}
 
 
+def summaries(rows):
+    """{(Series, n): (mean, standard deviation)} of s/step over the repeats of each
+    setting. The standard deviation is the sample one (n - 1), 0 for a single repeat.
+    The plots draw these: the mean, with the standard deviation as error bars."""
+    groups = {}
+    for r in rows:
+        key = (series_of(r), r["n"])
+        groups.setdefault(key, []).append(r["seconds_per_step"])
+    return {k: (statistics.mean(v), statistics.stdev(v) if len(v) > 1 else 0.0)
+            for k, v in groups.items()}
+
+
+def speedup_errors(stats):
+    """{(Series without threads, n): {threads: standard deviation of the speedup}} for the
+    curves speedup_curves draws. S = T1 / Tp, so its relative error is the two times'
+    relative errors added in quadrature (independent runs)."""
+    times = {}
+    for (key, n), (mean, sd) in stats.items():
+        if key.backend in CPU_THREADED:
+            times.setdefault((key._replace(threads=0), n), {})[key.threads] = (mean, sd)
+    out = {}
+    for k, v in times.items():
+        if 1 not in v or len(v) < 2:
+            continue
+        t1, s1 = v[1]
+        out[k] = {t: (t1 / tp) * math.sqrt((s1 / t1) ** 2 + (sp / tp) ** 2)
+                  for t, (tp, sp) in v.items()}
+    return out
+
+
 def series_differences(keys):
     """Which fields differ between the series, so names only mention those. Only OpenMP
     runs have a schedule, so serial's and the GPU's empty one doesn't count, and only CPU
@@ -608,11 +639,11 @@ def style(ax):
     ax.tick_params(colors=TEXT_SECONDARY)
 
 
-def plot_time_vs_n(med, out, title, keep_threads):
+def plot_time_vs_n(stats, out, title, keep_threads):
     import matplotlib.pyplot as plt
 
     series = {}
-    for (key, n), t in med.items():
+    for (key, n), t in stats.items():
         if key.backend in CPU_THREADED and keep_threads and key.threads not in keep_threads:
             continue
         series.setdefault(key, {})[n] = t
@@ -631,13 +662,17 @@ def plot_time_vs_n(med, out, title, keep_threads):
     all_n = sorted({n for v in series.values() for n in v})
     for color, key in zip(SERIES_COLORS, keys):
         ns = sorted(series[key])
-        ax.loglog(ns, [series[key][n] for n in ns], color=color, linewidth=2, marker="o",
-                  markersize=6, label=series_name(key, varies))
+        means = [series[key][n][0] for n in ns]
+        sds = [series[key][n][1] for n in ns]
+        ax.errorbar(ns, means, yerr=sds, color=color, linewidth=2, marker="o", markersize=6,
+                    capsize=4, elinewidth=1.5, label=series_name(key, varies))
+    ax.set_xscale("log")
+    ax.set_yscale("log")
     ax.set_xticks(all_n)
     ax.set_xticklabels([n_label(n) for n in all_n])
     ax.minorticks_off()
     ax.set_xlabel("particles N", color=TEXT)
-    ax.set_ylabel("seconds per step (median)", color=TEXT)
+    ax.set_ylabel("seconds per step (mean ± standard deviation)", color=TEXT)
     ax.set_title(title or "Time per step", color=TEXT, loc="left")
     ax.legend(frameon=False, fontsize=9, labelcolor=TEXT)
     fig.tight_layout()
@@ -646,10 +681,11 @@ def plot_time_vs_n(med, out, title, keep_threads):
     return None
 
 
-def plot_speedup(med, out, title):
+def plot_speedup(stats, out, title):
     import matplotlib.pyplot as plt
 
-    curves = speedup_curves(med)
+    curves = speedup_curves({k: mean for k, (mean, _) in stats.items()})
+    errors = speedup_errors(stats)
     if not curves:
         return "needs OpenMP runs at threads=1 and at least one other thread count"
     if len(curves) > len(SERIES_COLORS):
@@ -678,14 +714,17 @@ def plot_speedup(med, out, title):
         else:
             rest = ", " + name
         f = amdahl_fit(curves[key])
-        ax_s.plot(ts, speedup, color=color, linewidth=2, marker="o", markersize=6,
-                  label=f"N = {n:,}{rest} (Amdahl fit: {100.0 * f:.1f}% serial)")
+        speedup_sd = [errors[key][t] for t in ts]
+        ax_s.errorbar(ts, speedup, yerr=speedup_sd, color=color, linewidth=2, marker="o",
+                      markersize=6, capsize=4, elinewidth=1.5,
+                      label=f"N = {n:,}{rest} (Amdahl fit: {100.0 * f:.1f}% serial)")
         # The fit as a thin dashed line in the same color, smooth on the log axis.
         ps = [ts[-1] ** (k / 100.0) for k in range(101)]
         ax_s.plot(ps, [amdahl_speedup(f, p) for p in ps], color=color, linewidth=1,
                   linestyle=":")
-        ax_e.plot(ts, [100.0 * s / t for s, t in zip(speedup, ts)], color=color, linewidth=2,
-                  marker="o", markersize=6)
+        ax_e.errorbar(ts, [100.0 * s / t for s, t in zip(speedup, ts)],
+                      yerr=[100.0 * d / t for d, t in zip(speedup_sd, ts)], color=color,
+                      linewidth=2, marker="o", markersize=6, capsize=4, elinewidth=1.5)
     all_t = sorted({t for v in curves.values() for t in v})
     for ax in (ax_s, ax_e):
         ax.set_xscale("log", base=2)  # 1, 2, 4, 8 ... spread evenly; 1 and 2 don't touch
@@ -693,7 +732,7 @@ def plot_speedup(med, out, title):
         ax.set_xticklabels([str(t) for t in all_t])
         ax.minorticks_off()
         ax.set_xlabel("OpenMP threads", color=TEXT)
-    ax_s.set_ylabel("speedup vs 1 thread", color=TEXT)
+    ax_s.set_ylabel("speedup vs 1 thread (mean ± standard deviation)", color=TEXT)
     ax_e.set_ylabel("efficiency (%)", color=TEXT)
     ax_e.set_ylim(bottom=0)
     ax_s.legend(frameon=False, fontsize=9, labelcolor=TEXT)
@@ -707,7 +746,8 @@ def plot_speedup(med, out, title):
 def breakdown(rows):
     """{(Series, n): (gravity, contact, rest)} median seconds per step over the repeats
     of each setting, from the rows that have the time split. rest is the total minus the
-    two forces (the integrator, mostly), never below 0."""
+    two forces (the integrator, mostly), never below 0. (plot_breakdown draws
+    breakdown_means, the same split from means, with the total's spread.)"""
     groups = {}
     for r in rows:
         if r["gravity_seconds_per_step"] is None or r["contact_seconds_per_step"] is None:
@@ -719,6 +759,26 @@ def breakdown(rows):
         gravity = statistics.median(r["gravity_seconds_per_step"] for r in rs)
         contact = statistics.median(r["contact_seconds_per_step"] for r in rs)
         out[key] = (gravity, contact, max(total - gravity - contact, 0.0))
+    return out
+
+
+def breakdown_means(rows):
+    """{(Series, n): (gravity, contact, rest, total standard deviation)}: breakdown() with
+    means over the repeats instead of medians, plus the standard deviation of the total
+    step time for the error bar."""
+    groups = {}
+    for r in rows:
+        if r["gravity_seconds_per_step"] is None or r["contact_seconds_per_step"] is None:
+            continue
+        groups.setdefault((series_of(r), r["n"]), []).append(r)
+    out = {}
+    for key, rs in groups.items():
+        totals = [r["seconds_per_step"] for r in rs]
+        total = statistics.mean(totals)
+        gravity = statistics.mean(r["gravity_seconds_per_step"] for r in rs)
+        contact = statistics.mean(r["contact_seconds_per_step"] for r in rs)
+        sd = statistics.stdev(totals) if len(totals) > 1 else 0.0
+        out[key] = (gravity, contact, max(total - gravity - contact, 0.0), sd)
     return out
 
 
@@ -756,12 +816,14 @@ def plot_breakdown(parts, out, title):
         ax.barh(ys, widths, left=lefts, height=0.6, color=color, edgecolor="white",
                 linewidth=2, label=name)
         lefts = [a + b for a, b in zip(lefts, widths)]
-    for y, total in zip(ys, lefts):  # the total at the end of each bar
-        ax.text(total, y, f"  {total:.3g} ms", va="center", color=TEXT, fontsize=9)
+    sds = [1e3 * parts[k][3] if len(parts[k]) > 3 else 0.0 for k in keys]
+    ax.errorbar(lefts, ys, xerr=sds, fmt="none", ecolor=TEXT, capsize=4, elinewidth=1.5)
+    for y, total, sd in zip(ys, lefts, sds):  # the total at the end of each bar
+        ax.text(total + sd, y, f"  {total:.3g} ms", va="center", color=TEXT, fontsize=9)
     ax.set_yticks(ys)
     ax.set_yticklabels(labels, color=TEXT)
-    ax.set_xlim(0, 1.18 * max(lefts))
-    ax.set_xlabel("milliseconds per step (median)", color=TEXT)
+    ax.set_xlim(0, 1.18 * max(a + b for a, b in zip(lefts, sds)))
+    ax.set_xlabel("milliseconds per step (mean ± standard deviation of the total)", color=TEXT)
     ax.set_title(title or "Where the step time goes", color=TEXT, loc="left")
     ax.legend(frameon=False, fontsize=9, labelcolor=TEXT, ncol=3, loc="lower right")
     fig.tight_layout()
@@ -791,13 +853,14 @@ def plot(args):
         raise BenchError("no rows left after --backends/--n")
     for warning in mixed_labels(rows):
         print(f"bench.py: warning: {warning}", file=sys.stderr)
-    med = medians(rows)
+    stats = summaries(rows)
     wrote = 0
     for name, why in (
-            ("time_vs_n.png", plot_time_vs_n(med, os.path.join(args.out, "time_vs_n.png"),
+            ("time_vs_n.png", plot_time_vs_n(stats, os.path.join(args.out, "time_vs_n.png"),
                                              args.title, args.threads)),
-            ("speedup.png", plot_speedup(med, os.path.join(args.out, "speedup.png"), args.title)),
-            ("breakdown.png", plot_breakdown(breakdown(keep_threads(rows, args.threads)),
+            ("speedup.png", plot_speedup(stats, os.path.join(args.out, "speedup.png"),
+                                         args.title)),
+            ("breakdown.png", plot_breakdown(breakdown_means(keep_threads(rows, args.threads)),
                                              os.path.join(args.out, "breakdown.png"),
                                              args.title))):
         if why is None:
