@@ -14,4 +14,8 @@ struct SimParams {
     // mass when s < bh_theta * its distance. Unlike the fields above this default is a
     // real value: 0.5 is the usual choice (docs/notes.md has the measured error).
     double bh_theta = 0.5;
+    // A run setting, not physics: compute contact on one thread even on the omp and bh
+    // backends (--serial-contact). That was the setup before #27, kept so #34 can time
+    // the step before and after parallel contact. The forces are the same either way.
+    bool serial_contact = false;
 };

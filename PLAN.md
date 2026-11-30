@@ -128,7 +128,8 @@ planet-collision/
 │   ├── impact_setup.py      ← starting positions for an impact (speed and angle at contact)
 │   ├── analyze_impact.py    ← remnant, disk, reimpacting and escaping mass
 │   ├── make_video.py        ← planet_view --export images → MP4 / GIF
-│   └── bench.py             ← run benchmarks, make speedup graphs
+│   ├── bench.py             ← run benchmarks, make speedup graphs
+│   └── scaling_runs.py      ← the #34 sweeps (time vs N, strong scaling, step breakdown)
 └── bench/
     ├── bench_gravity.cpp    ← times one gravity evaluation: serial vs OpenMP thread counts
     ├── bench_contact.cpp    ← times one contact evaluation: all pairs vs grid

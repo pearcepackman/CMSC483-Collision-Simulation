@@ -4,8 +4,8 @@ with the hardware it ran on, and plots the results.
     python scripts/bench.py run -o bench/results/NAME.csv --n 1000,2000,4000 \\
         [--backends serial,omp,bh,hip] [--threads 1,2,4,6] [--schedules static,dynamic] \\
         [--steps 20] [--repeats 3] [--gpu-precision float,double] [--label "Pearce PC"] \\
-        [--config configs/head_on.cfg] [--planet-sim build/release/planet_sim] [--no-pin] \\
-        [--append | --resume] [--timeout SECONDS]
+        [--config configs/head_on.cfg] [--serial-contact] [--no-pin] \\
+        [--planet-sim build/release/planet_sim] [--append | --resume] [--timeout SECONDS]
     python scripts/bench.py plot bench/results/NAME.csv [MORE.csv ...] -o OUTDIR \\
         [--title T] [--threads 1,6]
 
@@ -35,6 +35,11 @@ run
   sweep with the reason, and the rows already written stay in the CSV. One row per run.
   --append adds rows to an existing CSV with the same columns; --resume does too, but
   skips every setting and repeat already in it, to finish a sweep that stopped.
+  Each row also records the step's time split: gravity_ and contact_seconds_per_step
+  are the parts of seconds_per_step spent in each force (#34; the rest is the
+  integrator). The GPU computes both in one kernel, so its contact part is 0.
+  --serial-contact runs contact on one thread on omp and bh (the setup before #27,
+  for a before/after comparison; contact column 'serial', otherwise 'default').
   Each row records which planet_sim ran (its path and file date) and the git commit;
   the commit gets '-dirty' if src/, CMakeLists.txt or CMakePresets.json have
   uncommitted changes (other edits don't change what's timed).
@@ -47,11 +52,15 @@ plot
                            config workload, which has one N, never appears here)
     OUTDIR/speedup.png     OpenMP speedup and efficiency against threads, one line per
                            N, relative to OpenMP on 1 thread (needs threads=1 and 2+
-                           thread counts)
+                           thread counts), with an Amdahl's-law fit: the serial
+                           fraction f that best matches S(p) = 1 / (f + (1 - f) / p)
+    OUTDIR/breakdown.png   where each setting's step time goes: gravity, contact and
+                           the rest, one bar per setting and N (needs rows with the
+                           split, from planet_sim since #34; at most 8 bars)
   Each plot holds at most 6 lines (a plot with more is skipped, with the reason);
-  --threads keeps only those OpenMP thread counts in
-  time_vs_n (e.g. serial + 3 thread counts + 2 GPU precisions is already 6), and
-  --backends and --n keep only those backends and particle counts in both plots. It warns
+  --threads keeps only those OpenMP thread counts in time_vs_n and breakdown (e.g.
+  serial + 3 thread counts + 2 GPU precisions is already 6), and --backends and --n
+  keep only those backends and particle counts in every plot. It warns
   if one label mixes git commits or CPUs, since their medians would be blended.
 
 Exit codes: 0 ok, 1 a run failed or bad input, 2 bad command line.
@@ -72,11 +81,15 @@ import sys
 
 COLUMNS = ["date", "label", "git_commit", "planet_sim", "cpu_model", "physical_cores",
            "logical_cpus", "gpu_model", "workload", "backend", "precision", "n", "threads",
-           "schedule", "pinning", "steps", "repeat", "seconds_per_step"]
+           "schedule", "pinning", "steps", "repeat", "seconds_per_step", "contact",
+           "gravity_seconds_per_step", "contact_seconds_per_step"]
+# Results written before #34 have no contact or time-split columns; plot still reads them.
+OLD_COLUMNS = COLUMNS[:-3]
 
 # planet_sim's --bench line (src/main.cpp).
 BENCH_LINE = re.compile(r"^bench backend=(\S+) n=(\d+) threads=(\d+) steps=(\d+) "
-                        r"seconds_per_step=(\S+) precision=(\S+)$")
+                        r"seconds_per_step=(\S+) precision=(\S+)"
+                        r"(?: gravity_seconds_per_step=(\S+) contact_seconds_per_step=(\S+))?$")
 HIP_DEVICE = re.compile(r"^planet_sim: hip device: (.*)$")
 
 # Settings that change how the OpenMP runtime behaves; removed before every run.
@@ -99,7 +112,8 @@ DEFAULT_PLANET_SIM = os.path.join(REPO, "build", "release", "planet_sim")
 
 # One line in a plot: every setting except N (and threads, for speedup curves).
 Series = collections.namedtuple(
-    "Series", "label workload backend precision schedule threads pinning steps")
+    "Series", "label workload backend precision schedule threads pinning steps contact",
+    defaults=("default",))
 
 
 class BenchError(Exception):
@@ -177,8 +191,12 @@ def parse_bench_output(stdout):
     if m is None:
         raise BenchError(f"can't read the bench line: {lines[0]!r}")
     seconds = float(m.group(5))
+    # The time split is missing from a planet_sim older than #34: None, not 0.
+    gravity = float(m.group(7)) if m.group(7) is not None else None
+    contact = float(m.group(8)) if m.group(8) is not None else None
     return {"backend": m.group(1), "n": int(m.group(2)), "threads": int(m.group(3)),
-            "steps": int(m.group(4)), "seconds_per_step": seconds, "precision": m.group(6)}
+            "steps": int(m.group(4)), "seconds_per_step": seconds, "precision": m.group(6),
+            "gravity_seconds_per_step": gravity, "contact_seconds_per_step": contact}
 
 
 def gpu_model(stderr):
@@ -285,9 +303,17 @@ def command(args, backend, n, precision):
     else:
         cmd += ["--scenario", "cloud", "--n", str(n)]
     cmd += ["--backend", backend, "--steps", str(args.steps), "--bench"]
+    if contact_mode(args, backend) == "serial":
+        cmd += ["--serial-contact"]
     if backend == "hip":
         cmd += ["--gpu-precision", precision]
     return cmd
+
+
+def contact_mode(args, backend):
+    """'serial' if --serial-contact changes this backend's contact (omp and bh split it
+    across threads otherwise), else 'default'."""
+    return "serial" if args.serial_contact and backend in CPU_THREADED else "default"
 
 
 def pinning(args, backend):
@@ -342,10 +368,11 @@ def run_once(args, setting):
     return got, gpu_model(proc.stderr)
 
 
-def done_key(workload, backend, n, threads, schedule, precision, steps, pinned, repeat):
+def done_key(workload, backend, n, threads, schedule, precision, steps, pinned, contact,
+             repeat):
     """What identifies one finished run for --resume. n is None for a config workload."""
     return (workload, backend, n, int(threads), schedule, precision, int(steps), pinned,
-            int(repeat))
+            contact, int(repeat))
 
 
 def open_output(path, append):
@@ -368,12 +395,18 @@ def open_output(path, append):
                 r = dict(zip(COLUMNS, values))
                 n = None if r["workload"].startswith("config:") else int(r["n"])
                 done.add(done_key(r["workload"], r["backend"], n, r["threads"], r["schedule"],
-                                  r["precision"], r["steps"], r["pinning"], r["repeat"]))
+                                  r["precision"], r["steps"], r["pinning"], r["contact"],
+                                  r["repeat"]))
     f = open(path, "a" if exists else "w", newline="")
     writer = csv.writer(f)
     if not exists:
         writer.writerow(COLUMNS)
     return f, writer, done
+
+
+def split_text(seconds):
+    """A time-split value for the CSV: empty if planet_sim didn't report it."""
+    return "" if seconds is None else f"{seconds:.6g}"
 
 
 def run(args):
@@ -397,7 +430,7 @@ def run(args):
         for setting in todo:
             backend, n, threads, schedule, precision = setting
             key = done_key(workload, backend, n, threads, schedule, precision, args.steps,
-                           pinning(args, backend), repeat)
+                           pinning(args, backend), contact_mode(args, backend), repeat)
             if not (args.resume and key in done):
                 plan.append((repeat, setting))
     skipped = len(todo) * args.repeats - len(plan)
@@ -410,7 +443,10 @@ def run(args):
             row = dict(fixed, gpu_model=gpu, backend=backend, precision=precision,
                        n=got["n"], threads=got["threads"], schedule=schedule,
                        pinning=pinning(args, backend), steps=got["steps"], repeat=repeat,
-                       seconds_per_step=f"{got['seconds_per_step']:.6g}")
+                       seconds_per_step=f"{got['seconds_per_step']:.6g}",
+                       contact=contact_mode(args, backend),
+                       gravity_seconds_per_step=split_text(got["gravity_seconds_per_step"]),
+                       contact_seconds_per_step=split_text(got["contact_seconds_per_step"]))
             writer.writerow([row[c] for c in COLUMNS])
             f.flush()  # a later failure keeps the rows so far (and --resume can go on)
             print(f"[{k}/{len(plan)}] {backend} n={got['n']} threads={got['threads']}"
@@ -429,20 +465,23 @@ def load_results(paths):
         with open(path, newline="") as f:
             reader = csv.reader(f)
             header = next(reader, None)
-            if header != COLUMNS:
+            if header not in (COLUMNS, OLD_COLUMNS):
                 raise BenchError(f"{path}: not a results file from this version of bench.py "
                                  "(columns differ)")
             for k, values in enumerate(reader, start=2):
-                if len(values) != len(COLUMNS):
-                    raise BenchError(f"{path}:{k}: expected {len(COLUMNS)} values")
-                r = dict(zip(COLUMNS, values))
+                if len(values) != len(header):
+                    raise BenchError(f"{path}:{k}: expected {len(header)} values")
+                r = dict(zip(header, values))
+                r["contact"] = r.get("contact") or "default"
                 try:
                     r["n"] = int(r["n"])
                     r["threads"] = int(r["threads"])
                     r["steps"] = int(r["steps"])
                     r["seconds_per_step"] = float(r["seconds_per_step"])
+                    for c in ("gravity_seconds_per_step", "contact_seconds_per_step"):
+                        r[c] = float(r[c]) if r.get(c) else None
                 except ValueError:
-                    raise BenchError(f"{path}:{k}: n, threads, steps or seconds_per_step isn't "
+                    raise BenchError(f"{path}:{k}: n, threads, steps or a seconds value isn't "
                                      "a number")
                 rows.append(r)
     if not rows:
@@ -464,12 +503,16 @@ def mixed_labels(rows):
     return out
 
 
+def series_of(r):
+    return Series(r["label"], r["workload"], r["backend"], r["precision"], r["schedule"],
+                  r["threads"], r["pinning"], r["steps"], r["contact"])
+
+
 def medians(rows):
     """{(Series, n): median s/step} over the repeats of each setting."""
     groups = {}
     for r in rows:
-        key = (Series(r["label"], r["workload"], r["backend"], r["precision"], r["schedule"],
-                      r["threads"], r["pinning"], r["steps"]), r["n"])
+        key = (series_of(r), r["n"])
         groups.setdefault(key, []).append(r["seconds_per_step"])
     return {k: statistics.median(v) for k, v in groups.items()}
 
@@ -485,6 +528,7 @@ def series_differences(keys):
             "schedule": len({k.schedule for k in keys if k.backend in CPU_THREADED}) > 1,
             "pinning": len({k.pinning for k in cpu}) > 1,
             "steps": len({k.steps for k in keys}) > 1,
+            "contact": len({k.contact for k in keys if k.backend in CPU_THREADED}) > 1,
             "barnes_hut": any(k.backend == "bh" for k in keys)}
 
 
@@ -503,6 +547,8 @@ def series_name(key, varies, show_threads=True):
             name += f" {key.schedule}"
     else:
         name = f"GPU {key.precision}"
+    if varies.get("contact") and key.backend in CPU_THREADED:
+        name += ", serial contact" if key.contact == "serial" else ", parallel contact"
     if varies["pinning"] and key.backend != "hip":
         name += ", unpinned" if key.pinning == "none" else ", pinned"
     if varies["steps"]:
@@ -533,6 +579,23 @@ def speedup_curves(med):
             times.setdefault((key._replace(threads=0), n), {})[key.threads] = t
     return {k: {t: v[1] / v[t] for t in sorted(v)} for k, v in times.items()
             if 1 in v and len(v) >= 2}
+
+
+def amdahl_fit(speedups):
+    """The serial fraction f that best fits {threads: speedup} to Amdahl's law,
+    S(p) = 1 / (f + (1 - f) / p). Rearranged, 1/S - 1/p = f * (1 - 1/p): a line through
+    the origin in x = 1 - 1/p, so least squares gives f = sum(x*y) / sum(x*x) with
+    y = 1/S - 1/p. Clamped to [0, 1]. None without a run on 2+ threads."""
+    xs = [1.0 - 1.0 / p for p in speedups if p > 1]
+    ys = [1.0 / speedups[p] - 1.0 / p for p in speedups if p > 1]
+    if not xs:
+        return None
+    f = sum(x * y for x, y in zip(xs, ys)) / sum(x * x for x in xs)
+    return min(max(f, 0.0), 1.0)
+
+
+def amdahl_speedup(f, p):
+    return 1.0 / (f + (1.0 - f) / p)
 
 
 def style(ax):
@@ -614,8 +677,13 @@ def plot_speedup(med, out, title):
             rest = name[len("OpenMP" if series.backend == "omp" else "Barnes-Hut"):]
         else:
             rest = ", " + name
+        f = amdahl_fit(curves[key])
         ax_s.plot(ts, speedup, color=color, linewidth=2, marker="o", markersize=6,
-                  label=f"N = {n:,}{rest}")
+                  label=f"N = {n:,}{rest} (Amdahl fit: {100.0 * f:.1f}% serial)")
+        # The fit as a thin dashed line in the same color, smooth on the log axis.
+        ps = [ts[-1] ** (k / 100.0) for k in range(101)]
+        ax_s.plot(ps, [amdahl_speedup(f, p) for p in ps], color=color, linewidth=1,
+                  linestyle=":")
         ax_e.plot(ts, [100.0 * s / t for s, t in zip(speedup, ts)], color=color, linewidth=2,
                   marker="o", markersize=6)
     all_t = sorted({t for v in curves.values() for t in v})
@@ -634,6 +702,78 @@ def plot_speedup(med, out, title):
     fig.savefig(out, dpi=100)
     plt.close(fig)
     return None
+
+
+def breakdown(rows):
+    """{(Series, n): (gravity, contact, rest)} median seconds per step over the repeats
+    of each setting, from the rows that have the time split. rest is the total minus the
+    two forces (the integrator, mostly), never below 0."""
+    groups = {}
+    for r in rows:
+        if r["gravity_seconds_per_step"] is None or r["contact_seconds_per_step"] is None:
+            continue
+        groups.setdefault((series_of(r), r["n"]), []).append(r)
+    out = {}
+    for key, rs in groups.items():
+        total = statistics.median(r["seconds_per_step"] for r in rs)
+        gravity = statistics.median(r["gravity_seconds_per_step"] for r in rs)
+        contact = statistics.median(r["contact_seconds_per_step"] for r in rs)
+        out[key] = (gravity, contact, max(total - gravity - contact, 0.0))
+    return out
+
+
+BREAKDOWN_MAX_BARS = 8
+REST_COLOR = "#a3a29d"  # neutral: the rest of the step isn't a force
+
+
+def plot_breakdown(parts, out, title):
+    import matplotlib.pyplot as plt
+
+    if not parts:
+        return "needs rows with the gravity/contact time split (planet_sim from #34 on)"
+    if len(parts) > BREAKDOWN_MAX_BARS:
+        return (f"{len(parts)} bars is too many; keep at most {BREAKDOWN_MAX_BARS} "
+                "(e.g. --n, --backends or --threads)")
+    keys = sorted(parts, key=lambda k: (k[1], k[0].backend != "serial", k[0].backend == "hip",
+                                        k[0].backend, k[0].threads, k[0].contact != "serial",
+                                        k[0].precision, k[0].schedule, k[0].workload,
+                                        k[0].label))
+    varies = series_differences([k[0] for k in keys])
+    many_n = len({k[1] for k in keys}) > 1
+    labels = []
+    for series, n in keys:
+        name = series_name(series, varies)
+        labels.append(f"{name}, N = {n:,}" if many_n else name)
+    fig, ax = plt.subplots(figsize=(9, 1.2 + 0.55 * len(keys)), dpi=100)
+    style(ax)
+    ax.grid(False, axis="y")
+    ys = list(range(len(keys)))[::-1]  # first key on top
+    lefts = [0.0] * len(keys)
+    names = ("gravity", "contact", "rest of the step")
+    colors = (SERIES_COLORS[0], SERIES_COLORS[1], REST_COLOR)
+    for part, (name, color) in enumerate(zip(names, colors)):
+        widths = [1e3 * parts[k][part] for k in keys]
+        ax.barh(ys, widths, left=lefts, height=0.6, color=color, edgecolor="white",
+                linewidth=2, label=name)
+        lefts = [a + b for a, b in zip(lefts, widths)]
+    for y, total in zip(ys, lefts):  # the total at the end of each bar
+        ax.text(total, y, f"  {total:.3g} ms", va="center", color=TEXT, fontsize=9)
+    ax.set_yticks(ys)
+    ax.set_yticklabels(labels, color=TEXT)
+    ax.set_xlim(0, 1.18 * max(lefts))
+    ax.set_xlabel("milliseconds per step (median)", color=TEXT)
+    ax.set_title(title or "Where the step time goes", color=TEXT, loc="left")
+    ax.legend(frameon=False, fontsize=9, labelcolor=TEXT, ncol=3, loc="lower right")
+    fig.tight_layout()
+    fig.savefig(out, dpi=100)
+    plt.close(fig)
+    return None
+
+
+def keep_threads(rows, threads):
+    """rows without the omp/bh runs at thread counts not in threads (None keeps all)."""
+    return [r for r in rows if not threads or r["backend"] not in CPU_THREADED
+            or r["threads"] in threads]
 
 
 def plot(args):
@@ -656,7 +796,10 @@ def plot(args):
     for name, why in (
             ("time_vs_n.png", plot_time_vs_n(med, os.path.join(args.out, "time_vs_n.png"),
                                              args.title, args.threads)),
-            ("speedup.png", plot_speedup(med, os.path.join(args.out, "speedup.png"), args.title))):
+            ("speedup.png", plot_speedup(med, os.path.join(args.out, "speedup.png"), args.title)),
+            ("breakdown.png", plot_breakdown(breakdown(keep_threads(rows, args.threads)),
+                                             os.path.join(args.out, "breakdown.png"),
+                                             args.title))):
         if why is None:
             print(f"wrote {os.path.join(args.out, name)}")
             wrote += 1
@@ -688,6 +831,8 @@ def main(argv):
     r.add_argument("--repeats", type=int, default=3, help="interleaved rounds (default 3)")
     r.add_argument("--label", default="", help="machine name to record, e.g. 'Pearce PC'")
     r.add_argument("--no-pin", action="store_true", help="don't pin threads to cores")
+    r.add_argument("--serial-contact", action="store_true",
+                   help="contact on one thread on omp and bh (the setup before #27)")
     r.add_argument("--append", action="store_true", help="add rows to an existing CSV")
     r.add_argument("--resume", action="store_true",
                    help="like --append, but skip runs already in the CSV (finish a stopped sweep)")
@@ -697,7 +842,7 @@ def main(argv):
     p.add_argument("-o", "--out", required=True, help="folder for the PNGs")
     p.add_argument("--title", help="plot title")
     p.add_argument("--threads", type=int_list,
-                   help="OpenMP thread counts to keep in time_vs_n (at most 6 lines fit)")
+                   help="OpenMP thread counts to keep in time_vs_n and breakdown")
     p.add_argument("--backends", type=word_list(("serial", "omp", "bh", "hip")),
                    help="backends to keep in both plots")
     p.add_argument("--n", type=int_list, help="particle counts to keep in both plots")

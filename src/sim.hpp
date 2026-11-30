@@ -24,6 +24,10 @@ struct RunResult {
     std::size_t bad_particle = 0; // the first non-finite particle, if !finite
     bool io_ok = true;            // false: writing a frame failed
     double seconds = 0.0;         // wall time of the step loop
+    // The parts of `seconds` spent in gravity and in contact (force_times(), forces.hpp);
+    // the rest is the integrator, the NaN/Inf check and any output.
+    double gravity_seconds = 0.0;
+    double contact_seconds = 0.0;
 };
 
 // Checks the starting state for NaN/Inf, then computes the accelerations for it (the

@@ -298,3 +298,19 @@ The all-pairs loop on the same particles barely cares (the schedules are within 
 ![All-pairs by schedule on the clustered workload](figures/fig_omp_schedules_clustered.png)
 
 These are laptop numbers (Core Ultra 7 155H); the GPU comparison comes from Pearce's PC (#34).
+
+## Nov 30: Scaling runs and Amdahl's law in practice (#34)
+
+These are the graphs for the talk, from one script (`scripts/scaling_runs.py`) that runs the same three sweeps on any machine. This entry is Kyle's laptop; Pearce's PC with the GPU comes next.
+
+Time per step against particle count, from 1,000 to 100,000. All-pairs gravity grows 4 times per doubling of N, on one thread or sixteen; threads only move the line down, by about 6x. Barnes-Hut changes the slope instead, and at 100,000 particles it takes 0.17 s per step against 3.84 s for all pairs on the same 16 threads and 24.8 s serial:
+
+![Time per step against N](figures/fig_scaling_time_vs_n.png)
+
+Strong scaling (the same problem on more threads): 1.9x on 2 threads, 3.1 to 3.3x on 4, and 6.2 to 6.4x on 16, where efficiency is down to 40%. 22 threads is no faster than 16. Fitting Amdahl's law to these curves gives a "serial fraction" of 10%, but the gravity loop has almost no serial code. On this laptop the 10% comes mostly from the chip, which mixes fast and slow cores, so it describes the machine more than the program. Pearce's 6 equal cores should show the difference:
+
+![OpenMP speedup and efficiency with the Amdahl fit](figures/fig_scaling_speedup.png)
+
+Amdahl's law in practice. planet_sim now times gravity and contact separately in every step, and `--serial-contact` puts contact back on one thread, as before #27. On the head-on collision's 4,000 particles, contact is only 7.8% of a serial step. Make gravity 5.6 times faster with 16 threads and the same one-thread contact becomes 36.5% of the step; make it 24 times faster with Barnes-Hut and contact is 71.5%. Putting contact on threads too makes the whole step 1.48 times faster for all pairs and 2.66 times faster for Barnes-Hut:
+
+![Where the step time goes](figures/fig_step_breakdown.png)

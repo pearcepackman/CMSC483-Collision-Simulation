@@ -571,3 +571,150 @@ TEST(Sim, BuiltInScenarios) {
     EXPECT_FALSE(build_scenario("nope", 10, 1, p, params));
     EXPECT_FALSE(build_scenario("cloud", 0, 1, p, params));
 }
+
+// ---- Where a step's time goes (#34) ----
+
+namespace {
+
+// 125 particles on a squeezed 5x5x5 grid: every neighbor pair overlaps, so contact has
+// real work, and the masses and velocities vary so no force cancels by symmetry.
+Particles touching_block(SimParams *params) {
+    Particles p;
+    p.resize(125);
+    std::size_t k = 0;
+    for (int a = 0; a < 5; ++a) {
+        for (int b = 0; b < 5; ++b) {
+            for (int c = 0; c < 5; ++c) {
+                p.x[k] = 0.09 * a + 0.001 * b;
+                p.y[k] = 0.09 * b - 0.002 * c;
+                p.z[k] = 0.09 * c + 0.003 * a;
+                p.vx[k] = 0.01 * (a - b);
+                p.vy[k] = 0.02 * (c - 2);
+                p.vz[k] = 0.005 * (a + b + c);
+                p.radius[k] = 0.05;
+                p.mass[k] = 1e-3 * (1.0 + 0.01 * static_cast<double>(k));
+                ++k;
+            }
+        }
+    }
+    *params = SimParams();
+    params->dt = 1e-4;
+    params->softening = 0.01;
+    params->contact_enabled = true;
+    params->contact_k = 20.0;
+    params->contact_c = 0.05;
+    return p;
+}
+
+} // namespace
+
+TEST(Cli, SerialContactFlag) {
+    CliOptions o;
+    std::string err;
+    SimParams params;
+    params.dt = 0.1;
+    int steps = 1, output_every = 1;
+    ASSERT_TRUE(parse({"--scenario", "orbit"}, &o, &err)) << err;
+    EXPECT_FALSE(o.serial_contact);
+    ASSERT_TRUE(apply_overrides(o, false, &params, &steps, &output_every, &err)) << err;
+    EXPECT_FALSE(params.serial_contact);
+    ASSERT_TRUE(parse({"--scenario", "orbit", "--serial-contact"}, &o, &err)) << err;
+    EXPECT_TRUE(o.serial_contact);
+    ASSERT_TRUE(apply_overrides(o, false, &params, &steps, &output_every, &err)) << err;
+    EXPECT_TRUE(params.serial_contact);
+}
+
+TEST(Forces, ContactOnThreadsOnlyForThreadedBackends) {
+    SimParams params;
+    EXPECT_FALSE(contact_on_threads(BACKEND_SERIAL, params));
+    EXPECT_TRUE(contact_on_threads(BACKEND_OMP, params));
+    EXPECT_TRUE(contact_on_threads(BACKEND_BH, params));
+    params.serial_contact = true; // the setup before #27
+    EXPECT_FALSE(contact_on_threads(BACKEND_SERIAL, params));
+    EXPECT_FALSE(contact_on_threads(BACKEND_OMP, params));
+    EXPECT_FALSE(contact_on_threads(BACKEND_BH, params));
+}
+
+TEST(Forces, SerialContactGivesTheSameForces) {
+    SimParams params;
+    Particles threaded = touching_block(&params);
+    Particles one = threaded;
+    compute_accelerations(threaded, params, BACKEND_OMP);
+    params.serial_contact = true;
+    compute_accelerations(one, params, BACKEND_OMP);
+    double amax = 0.0;
+    for (std::size_t i = 0; i < one.size(); ++i) {
+        amax = std::fmax(amax, std::hypot(one.ax[i], one.ay[i], one.az[i]));
+    }
+    ASSERT_GT(amax, 0.0);
+    for (std::size_t i = 0; i < one.size(); ++i) {
+        // Same pairs, maybe summed in another order: equal to rounding.
+        EXPECT_LE(std::hypot(threaded.ax[i] - one.ax[i], threaded.ay[i] - one.ay[i],
+                             threaded.az[i] - one.az[i]),
+                  1e-12 * amax)
+            << "particle " << i;
+        EXPECT_LE(std::fabs(threaded.heat_rate[i] - one.heat_rate[i]),
+                  1e-12 * std::fmax(1.0, std::fabs(one.heat_rate[i])))
+            << "particle " << i;
+    }
+}
+
+TEST(Forces, TimesAddUpAndReset) {
+    SimParams params;
+    Particles p = touching_block(&params);
+    reset_force_times();
+    EXPECT_EQ(force_times().gravity, 0.0);
+    EXPECT_EQ(force_times().contact, 0.0);
+    compute_accelerations(p, params, BACKEND_SERIAL);
+    ForceTimes once = force_times();
+    EXPECT_GT(once.gravity, 0.0);
+    EXPECT_GT(once.contact, 0.0);
+    compute_accelerations(p, params, BACKEND_SERIAL);
+    EXPECT_GT(force_times().gravity, once.gravity); // summed, not replaced
+    EXPECT_GT(force_times().contact, once.contact);
+    params.contact_enabled = false;
+    reset_force_times();
+    compute_accelerations(p, params, BACKEND_SERIAL);
+    EXPECT_GT(force_times().gravity, 0.0);
+    EXPECT_EQ(force_times().contact, 0.0); // no contact, no contact time
+}
+
+TEST(Sim, ReportsWhereTheStepTimeGoes) {
+    const Backend backends[] = {BACKEND_SERIAL, BACKEND_OMP, BACKEND_BH};
+    for (Backend b : backends) {
+        SCOPED_TRACE(backend_name(b));
+        SimParams params;
+        Particles p = touching_block(&params);
+        RunOptions opts;
+        opts.backend = b;
+        opts.steps = 5;
+        RunResult r = run_simulation(p, params, opts, nullptr);
+        ASSERT_TRUE(r.finite);
+        EXPECT_GT(r.gravity_seconds, 0.0);
+        EXPECT_GT(r.contact_seconds, 0.0);
+        // Parts of the step loop's time, so they can't add up to more than it.
+        EXPECT_LE(r.gravity_seconds + r.contact_seconds, r.seconds);
+    }
+    // Gravity only: nothing is counted as contact.
+    SimParams params;
+    Particles p = orbit(&params);
+    RunOptions opts;
+    opts.steps = 20;
+    RunResult r = run_simulation(p, params, opts, nullptr);
+    EXPECT_GT(r.gravity_seconds, 0.0);
+    EXPECT_EQ(r.contact_seconds, 0.0);
+    EXPECT_LE(r.gravity_seconds, r.seconds);
+}
+
+TEST(Sim, StepTimesLeaveOutTheStartingForces) {
+    // sim_init's force evaluation is setup, like the step-0 output: a 0-step run reports
+    // no force time at all, even right after other work left the totals non-zero.
+    SimParams params;
+    Particles p = touching_block(&params);
+    compute_accelerations(p, params, BACKEND_SERIAL);
+    RunOptions opts;
+    opts.steps = 0;
+    RunResult r = run_simulation(p, params, opts, nullptr);
+    EXPECT_EQ(r.gravity_seconds, 0.0);
+    EXPECT_EQ(r.contact_seconds, 0.0);
+}
