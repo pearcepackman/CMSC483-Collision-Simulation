@@ -255,3 +255,28 @@ On Kyle's laptop the threaded contact reaches about 13 times the one-thread spee
 ![Grid contact speedup by schedule](figures/fig_contact_omp_schedules.png)
 
 A mistake in our first measurement is worth knowing about. The benchmark switched between thread counts on every call, and OpenMP has to reshape its team of threads each time, which cost up to 4 ms per call and made 16 threads look like 6 to 9 times instead of 10 to 13. Real runs keep one thread count, so the benchmark now times each call right after one with the same count. 22 threads are still much slower than 16, the same as for gravity on this machine (#20). The final scaling numbers will come from Pearce's PC (#34).
+
+## Nov 29: A Moon-forming impact and a hit-and-run (#33)
+
+Two new scenarios add more kinds of giant impacts: `theia.cfg`, the setup of the Moon-forming impact studies, and `grazing.cfg`, a hit-and-run. With `head_on.cfg` (two planets merge) and `smash.cfg` (an impactor is destroyed), the four configs cover the main outcomes. A small script, `scripts/impact_setup.py`, turns "this speed and this angle at the moment they touch" into starting positions and velocities, so the setups are exact and easy to change.
+
+In the Theia run, a planet a tenth of the target's mass hits it at 45 degrees and the mutual escape speed. The impactor (orange) wraps around the target and throws material out:
+
+| t = 4 | t = 15 |
+|---|---|
+| ![Theia impact at t = 4](media/render_theia_t4.png) | ![Theia impact at t = 15](media/render_theia_t15.png) |
+
+The impact analysis (#67) shows where the mass ends up: 97.5% in the merged planet and 2.0% in a disk orbiting it, enough for a moon of about 0.8% of the planet's mass by the usual estimate (the real Moon is 1.2% of Earth's). The disk is 96% impactor material and only 4.4% iron, because the impactor's iron core sinks into the planet, which is what the giant-impact papers find too. At 0.9 times escape speed the disk was only 0.8%, and in Pearce's earlier trial at about 1.1 times (on the GPU, a slightly different setup) the impactor didn't stay: it flew on as a long arm of debris. The disk settles after about t = 12. Fractions of the total mass from the analysis at each time (before contact at t = 2.3, the incoming impactor counts as "falling back" or "escaping" because it isn't part of the planet yet):
+
+| t | 2 (before contact) | 3 | 4 | 8 | 12 | 15 |
+|---|---|---|---|---|---|---|
+| merged planet | 90.9% | 93.6% | 93.5% | 96.0% | 97.3% | 97.5% |
+| disk | 0.06% | 2.4% | 3.4% | 2.3% | 2.0% | 2.0% |
+| falling back | 6.3% | 2.5% | 2.8% | 1.4% | 0.45% | 0.20% |
+| escaping | 2.8% | 1.4% | 0.39% | 0.25% | 0.26% | 0.27% |
+
+In the grazing run, two equal planets meet at 60 degrees, a little faster than escape speed, so only their edges overlap. They scrape past, swap about 1% of their mass and separate for good:
+
+![Grazing hit-and-run at t = 5](media/render_grazing_t5.png)
+
+Each run took 12 to 15 minutes on 16 laptop threads. The videos of both come from the viewer on Pearce's GPU (#49).

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -7,6 +8,7 @@
 #include <unistd.h>
 
 #include "config.hpp"
+#include "init.hpp"
 
 namespace {
 
@@ -361,7 +363,7 @@ TEST(Config, MissingFileFails) {
 
 // The real scenario files must keep loading as the format and the code change.
 TEST(Config, ShippedConfigsLoad) {
-    const char *files[] = {"head_on.cfg", "smoke.cfg", "smash.cfg"};
+    const char *files[] = {"head_on.cfg", "smoke.cfg", "smash.cfg", "theia.cfg", "grazing.cfg"};
     for (const char *name : files) {
         SCOPED_TRACE(name);
         std::string path = std::string(SIM_SOURCE_DIR) + "/configs/" + name;
@@ -375,5 +377,43 @@ TEST(Config, ShippedConfigsLoad) {
         EXPECT_GT(cfg.params.dt, 0.0);
         EXPECT_GT(cfg.steps, 0);
         EXPECT_GT(cfg.output_every, 1);
+    }
+}
+
+// The impact scenarios (#33) are set up by scripts/impact_setup.py; a hand edit to their
+// numbers must not leave planets that can't be built, overlap at the start, or a center
+// of mass that drifts (the whole scene would slowly move out of the viewer's frame).
+TEST(Config, ImpactScenariosAreConsistent) {
+    const char *files[] = {"theia.cfg", "grazing.cfg", "smash.cfg"};
+    for (const char *name : files) {
+        SCOPED_TRACE(name);
+        std::string path = std::string(SIM_SOURCE_DIR) + "/configs/" + name;
+        Config cfg;
+        testing::internal::CaptureStderr();
+        bool ok = load_config(path.c_str(), cfg);
+        std::string err = testing::internal::GetCapturedStderr();
+        ASSERT_TRUE(ok) << err;
+        ASSERT_EQ(cfg.planets.size(), 2u);
+        double m = 0.0, mx = 0.0, my = 0.0, mz = 0.0, px = 0.0, py = 0.0, pz = 0.0;
+        for (const PlanetSpec &s : cfg.planets) {
+            const char *why = nullptr;
+            EXPECT_TRUE(planet_spec_ok(s, &why)) << (why ? why : "");
+            m += s.mass;
+            mx += s.mass * s.center.x;
+            my += s.mass * s.center.y;
+            mz += s.mass * s.center.z;
+            px += s.mass * s.velocity.x;
+            py += s.mass * s.velocity.y;
+            pz += s.mass * s.velocity.z;
+        }
+        // Centers and velocities are written with 6 decimals.
+        EXPECT_LT(std::fabs(mx) + std::fabs(my) + std::fabs(mz), 1e-5 * m) << "center of mass";
+        EXPECT_LT(std::fabs(px) + std::fabs(py) + std::fabs(pz), 1e-5 * m) << "momentum";
+        const PlanetSpec &a = cfg.planets[0], &b = cfg.planets[1];
+        double d = std::sqrt((a.center.x - b.center.x) * (a.center.x - b.center.x) +
+                             (a.center.y - b.center.y) * (a.center.y - b.center.y) +
+                             (a.center.z - b.center.z) * (a.center.z - b.center.z));
+        // make_planet keeps whole particles inside radius, so the surfaces touch at R0 + R1.
+        EXPECT_GT(d, a.radius + b.radius) << "the planets start touching";
     }
 }

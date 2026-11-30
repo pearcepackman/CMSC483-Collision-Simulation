@@ -124,6 +124,7 @@ planet-collision/
 │   ├── requirements.txt     ← pinned numpy, matplotlib, imageio-ffmpeg
 │   ├── plot_energy.py
 │   ├── plot_contact_schedules.py ← speedup by OpenMP schedule from bench_contact's CSV
+│   ├── impact_setup.py      ← starting positions for an impact (speed and angle at contact)
 │   ├── analyze_impact.py    ← remnant, disk, reimpacting and escaping mass
 │   ├── make_video.py        ← planet_view --export images → MP4 / GIF
 │   └── bench.py             ← run benchmarks, make speedup graphs
@@ -156,7 +157,7 @@ Dates assume final presentation in early December. Adjust to the real due date.
 | Target | Milestone | Done when |
 |---|---|---|
 | by Nov 27 | **F1: Fast + measured** | GPU kernel in float with shared-memory tiles and contact inside the kernel (#26, #32, #66); contact parallel with OpenMP (#27); benchmark harness (#20) |
-| by Dec 6 | **F2: Showpiece** | Layered core/mantle planets (#50); Theia-style grazing impact (#33) colored by heat and material in the glow viewer (#47); Barnes-Hut tree gravity on the CPU with a scheduling study (#35, time-boxed to Dec 3); impact analysis: remnant, debris disk, escaping mass (#67); scaling and crossover plots (#34); hero video (#49 or a screen recording). Code freeze Dec 7 |
+| by Dec 6 | **F2: Showpiece** | Layered core/mantle planets (#50); Theia-style and grazing impacts (#33) colored by heat and material in the glow viewer (#47); Barnes-Hut tree gravity on the CPU with a scheduling study (#35, time-boxed to Dec 3); impact analysis: remnant, debris disk, escaping mass (#67); scaling and crossover plots (#34); hero video (#49 or a screen recording). Code freeze Dec 7 |
 | by Dec 10 | **F3: Presentation** | Slides, final README and demo video, Q&A rehearsal (#36, #37, #38) |
 
 Cut in the re-plan: keeping the whole step on the GPU (#30, replaced by #66), atomics vs pair-twice (#31), mixed particle sizes in the grid (#62), and the separate OpenMP scheduling issue (#22, now part of #35). We model planets as rubble piles (soft-sphere contact, as asteroid codes like pkdgrav do) rather than as molten rock with smoothed particle hydrodynamics (SPH), which would take weeks of new physics and add no parallel-computing content.
