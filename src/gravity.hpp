@@ -7,16 +7,18 @@
 
 // Which implementation computes gravity. Every backend takes the same inputs and
 // produces the same outputs (within floating-point tolerance).
-enum Backend { BACKEND_SERIAL, BACKEND_OMP, BACKEND_HIP };
+// BACKEND_BH is Barnes-Hut tree gravity (#35): approximate, within the tolerance set by
+// params.bh_theta (docs/notes.md), so it is compared with a tolerance, not like the others.
+enum Backend : int { BACKEND_SERIAL, BACKEND_OMP, BACKEND_HIP, BACKEND_BH };
 
-const char *backend_name(Backend b); // "serial", "omp" or "hip"
+const char *backend_name(Backend b); // "serial", "omp", "hip" or "bh"
 
 // Parses a backend name (exact, case-sensitive). Returns false and leaves *out
 // untouched if the name is unknown or null.
 bool backend_from_name(const char *name, Backend *out);
 
 // True if this build includes the backend: serial and OpenMP always, HIP only when
-// built with ENABLE_HIP (the `hip` preset).
+// built with ENABLE_HIP (the `hip` preset). Barnes-Hut always.
 bool backend_available(Backend b);
 
 // Gravity on the chosen backend. Overwrites ax/ay/az.
@@ -30,6 +32,22 @@ void compute_gravity_serial(Particles &p, const SimParams &params);
 
 // OpenMP all-pairs gravity. Overwrites ax/ay/az.
 void compute_gravity_omp(Particles &p, const SimParams &params);
+
+// Barnes-Hut tree gravity on OpenMP threads (src/gravity_bh.cpp, #35). Overwrites
+// ax/ay/az. A node of side s whose center of mass is d away counts as one mass when
+// s < params.bh_theta * d; bh_theta = 0 gives the exact all-pairs sum (summed in a
+// different order from serial). Same softened formula as compute_gravity_serial. The
+// octree is built on one thread each call and kept between calls, so call it from one
+// thread at a time; the force walk is split across threads, each writing only its own
+// particles. Schedule: OMP_SCHEDULE's when set (schedule(runtime)), otherwise the
+// default measured in docs/notes.md.
+void compute_gravity_bh(Particles &p, const SimParams &params);
+
+// True if OMP_SCHEDULE is set and not empty. Then compute_gravity_omp and
+// compute_gravity_bh use schedule(runtime), so bench.py --schedules can compare
+// schedules (#35); otherwise each uses its own default (static for all pairs, where
+// every particle does the same work).
+bool omp_schedule_from_env();
 
 // Which GPU to run on, as a pure function so it can be tested without a GPU. Among
 // `count` devices, the one with the most compute units whose architecture is in

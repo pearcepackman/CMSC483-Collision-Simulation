@@ -78,6 +78,7 @@ TEST(Config, SampleFileLoadsEveryKey) {
                        "relax_ke_threshold = 1e-4\n"
                        "relax_max_steps = 1500\n"
                        "relax_drag = 5\n"
+                       "bh_theta = 0.7\n"
                        "planet0.n = 2000\n"
                        "planet0.radius = 1.0\n"
                        "planet0.particle_radius = 0.065\n"
@@ -99,6 +100,7 @@ TEST(Config, SampleFileLoadsEveryKey) {
     EXPECT_TRUE(cfg.params.contact_enabled);
     EXPECT_EQ(cfg.params.contact_k, 20.0);
     EXPECT_EQ(cfg.params.contact_c, 0.05);
+    EXPECT_EQ(cfg.params.bh_theta, 0.7);
     EXPECT_EQ(cfg.steps, 5000);
     EXPECT_EQ(cfg.output_every, 25);
     EXPECT_EQ(cfg.relax_ke_threshold, 1e-4);
@@ -329,6 +331,8 @@ TEST(Config, BadRunSettingsFail) {
     expect_rejected(m + "contact = true\n", "contact = true needs contact_k > 0");
     expect_rejected(m + "contact = true\ncontact_k = -20\n", "contact = true needs contact_k > 0");
     expect_rejected(m + "contact_c = -0.05\n", "contact_c must be >= 0");
+    expect_rejected(m + "bh_theta = -0.1\n", "bh_theta must be from 0");
+    expect_rejected(m + "bh_theta = 50\n", "bh_theta must be from 0");
     // Kinetic energy is never below 0, so a 0 threshold could never be met.
     expect_rejected(m + "relax_max_steps = 100\n",
                     "relax_ke_threshold is 0, so it could never settle");

@@ -280,3 +280,21 @@ In the grazing run, two equal planets meet at 60 degrees, a little faster than e
 ![Grazing hit-and-run at t = 5](media/render_grazing_t5.png)
 
 Each run took 12 to 15 minutes on 16 laptop threads. The videos of both come from the viewer on Pearce's GPU (#49).
+
+## Nov 30: Barnes-Hut tree gravity (#35)
+
+All-pairs gravity checks every pair, so doubling the particles makes it 4 times slower. Barnes-Hut groups far-away particles into a tree (an octree: space cut into cubes, and cubes into 8 smaller cubes) and lets a far group pull like one particle at its center of mass. Each particle then needs about log N interactions instead of N. The cost is a small error that a setting θ controls: at θ = 0.5, the usual choice, a typical particle's force is off by 0.2 to 0.4%. With θ = 0 it opens every group and gives the exact all-pairs answer, which is how the tests check it. It is a new backend, `--backend bh`, running on OpenMP threads.
+
+The payoff is large. On 16 threads, Barnes-Hut is faster than all-pairs at every size we measured and 27 times faster at 128,000 particles (0.25 s per step against 6.75 s). Even on one thread it catches all-pairs on 16 threads at 16,000 particles and is 4 times faster at 128,000: a better algorithm beats 16 threads.
+
+![Barnes-Hut vs all-pairs](figures/fig_bh_crossover.png)
+
+Barnes-Hut is also a different kind of loop to parallelize. In all-pairs every particle does the same work, but in the tree walk a particle in a dense region opens many more cubes than one in empty space. To see what that does, we timed a dense ball of particles inside a sparse halo with four ways of handing out particles to threads. Splitting them evenly up front (`static`) gives the threads that get the dense ball most of the work while the others wait. Handing out chunks of 64 as threads become free (`dynamic,64`, now Barnes-Hut's default) takes about 1.4 times less time on 4 to 16 threads:
+
+![Barnes-Hut by schedule on the clustered workload](figures/fig_bh_schedules_clustered.png)
+
+The all-pairs loop on the same particles barely cares (the schedules are within 7% of each other on 16 threads), because its work is even, so it stays `static`:
+
+![All-pairs by schedule on the clustered workload](figures/fig_omp_schedules_clustered.png)
+
+These are laptop numbers (Core Ultra 7 155H); the GPU comparison comes from Pearce's PC (#34).

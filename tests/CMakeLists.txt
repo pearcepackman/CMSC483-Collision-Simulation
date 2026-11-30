@@ -63,6 +63,10 @@ add_cli_test(Cli.OrbitBench 0
 add_cli_test(Cli.CloudBenchOmp 0
     ARGS --scenario cloud --n 200 --steps 20 --backend omp --bench
     OUTPUT "bench backend=omp n=200 ")
+# Barnes-Hut (#35) end to end: CLI parsing, the backend, and the bench line's threads.
+add_cli_test(Cli.CloudBenchBh 0
+    ARGS --scenario cloud --n 500 --steps 5 --backend bh --bench
+    OUTPUT "bench backend=bh n=500 threads=[1-9][0-9]* steps=5 seconds_per_step=[^ ]+ precision=double\n")
 add_cli_test(Cli.BenchWritesNoFiles 0
     ARGS --scenario orbit --steps 10 --bench --out ${CMAKE_CURRENT_BINARY_DIR}/bench_out_must_not_exist
     MUST_NOT_EXIST ${CMAKE_CURRENT_BINARY_DIR}/bench_out_must_not_exist)

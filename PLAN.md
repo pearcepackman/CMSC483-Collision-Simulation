@@ -100,6 +100,7 @@ planet-collision/
 │   ├── gravity.cpp          ← Backend enum + dispatch to a backend
 │   ├── gravity_serial.cpp   ← reference implementation (never delete)
 │   ├── gravity_omp.cpp
+│   ├── gravity_bh.cpp       ← Barnes-Hut tree gravity on OpenMP threads (#35)
 │   ├── gravity_hip.hip      ← only built with ENABLE_HIP
 │   ├── contact.cpp          ← contact forces (brute force reference, hashed-grid version)
 │   ├── grid.cpp             ← hashed uniform grid (cell list) for finding neighbors
@@ -131,6 +132,7 @@ planet-collision/
 └── bench/
     ├── bench_gravity.cpp    ← times one gravity evaluation: serial vs OpenMP thread counts
     ├── bench_contact.cpp    ← times one contact evaluation: all pairs vs grid
+    ├── clustered.cfg        ← uneven workload for the scheduling study (#35)
     └── results/             ← committed CSVs of benchmark runs
 ```
 

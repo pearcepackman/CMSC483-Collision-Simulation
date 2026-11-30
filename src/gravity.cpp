@@ -1,5 +1,6 @@
 #include "gravity.hpp"
 
+#include <cstdlib>
 #include <cstring>
 
 #include "util.hpp"
@@ -12,6 +13,8 @@ const char *backend_name(Backend b) {
         return "omp";
     case BACKEND_HIP:
         return "hip";
+    case BACKEND_BH:
+        return "bh";
     }
     return "unknown";
 }
@@ -20,7 +23,7 @@ bool backend_from_name(const char *name, Backend *out) {
     if (name == nullptr) {
         return false;
     }
-    const Backend all[] = {BACKEND_SERIAL, BACKEND_OMP, BACKEND_HIP};
+    const Backend all[] = {BACKEND_SERIAL, BACKEND_OMP, BACKEND_HIP, BACKEND_BH};
     for (Backend b : all) {
         if (std::strcmp(name, backend_name(b)) == 0) {
             *out = b;
@@ -34,6 +37,7 @@ bool backend_available(Backend b) {
     switch (b) {
     case BACKEND_SERIAL:
     case BACKEND_OMP:
+    case BACKEND_BH:
         return true;
     case BACKEND_HIP:
 #ifdef SIM_HAVE_HIP
@@ -86,6 +90,9 @@ void compute_gravity(Particles &p, const SimParams &params, Backend b) {
     case BACKEND_OMP:
         compute_gravity_omp(p, params);
         return;
+    case BACKEND_BH:
+        compute_gravity_bh(p, params);
+        return;
     case BACKEND_HIP:
 #ifdef SIM_HAVE_HIP
         compute_gravity_hip(p, params);
@@ -98,4 +105,9 @@ void compute_gravity(Particles &p, const SimParams &params, Backend b) {
     // Only reachable with a value outside the enum (e.g. a bad cast). Fail loudly
     // rather than silently keep the previous step's accelerations.
     not_implemented("compute_gravity: unknown backend");
+}
+
+bool omp_schedule_from_env() {
+    const char *env = std::getenv("OMP_SCHEDULE");
+    return env != nullptr && *env != 0;
 }

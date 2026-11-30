@@ -2,7 +2,7 @@
 with the hardware it ran on, and plots the results.
 
     python scripts/bench.py run -o bench/results/NAME.csv --n 1000,2000,4000 \\
-        [--backends serial,omp,hip] [--threads 1,2,4,6] [--schedules static,dynamic] \\
+        [--backends serial,omp,bh,hip] [--threads 1,2,4,6] [--schedules static,dynamic] \\
         [--steps 20] [--repeats 3] [--gpu-precision float,double] [--label "Pearce PC"] \\
         [--config configs/head_on.cfg] [--planet-sim build/release/planet_sim] [--no-pin] \\
         [--append | --resume] [--timeout SECONDS]
@@ -16,15 +16,18 @@ run
   config's relaxation costs wall time on every run but isn't in seconds_per_step. The
   workload column names a config by its file name only, so give configs distinct names.
   serial runs once per N (1 thread), hip once per N and --gpu-precision (0 CPU
-  threads), omp once per N, --threads and --schedules. Threads are set with
+  threads), omp (all-pairs) and bh (Barnes-Hut, #35) once per N, --threads and
+  --schedules. Threads are set with
   OMP_NUM_THREADS and, unless --no-pin, pinned to cores (OMP_PROC_BIND=close,
   OMP_PLACES=cores) so the OS can't move them around mid-run. Every other OMP_*, GOMP_*
   and KMP_* setting from your shell is removed first, so it can't change a run behind
   the CSV's back (an OMP_THREAD_LIMIT of 2 would make a "4 thread" row run 2).
-  --schedules sets OMP_SCHEDULE (dynamic:64 means OMP_SCHEDULE=dynamic,64, a chunk of
-  64). It only changes loops written with schedule(runtime): the OpenMP contact loop
-  reads it (#27; without OMP_SCHEDULE it uses dynamic,64), while the gravity loop is
-  schedule(static) and ignores it. omp runs always get OMP_SCHEDULE (default static).
+  --schedules sets OMP_SCHEDULE for omp and bh runs (dynamic:64 means
+  OMP_SCHEDULE=dynamic,64, a chunk of 64; 'default' leaves it unset). Three loops read
+  it when it is set: all-pairs gravity (omp), the Barnes-Hut walk (bh, #35) and the
+  OpenMP contact grid (#27). When it is unset each uses its own default, which is what
+  a normal run gets: static for all pairs, dynamic,64 for the Barnes-Hut walk and the
+  contact grid. Without --schedules every run is 'default'.
   Repeats are interleaved: round 1 runs every setting once, then round 2, and so on, so
   CPU clock changes (boost, heat, other programs) hit all settings alike instead of
   biasing whichever ran last. Every run is checked (exit code, exactly one bench line,
@@ -45,8 +48,10 @@ plot
     OUTDIR/speedup.png     OpenMP speedup and efficiency against threads, one line per
                            N, relative to OpenMP on 1 thread (needs threads=1 and 2+
                            thread counts)
-  Each plot holds at most 6 lines; --threads keeps only those OpenMP thread counts in
-  time_vs_n (e.g. serial + 3 thread counts + 2 GPU precisions is already 6). It warns
+  Each plot holds at most 6 lines (a plot with more is skipped, with the reason);
+  --threads keeps only those OpenMP thread counts in
+  time_vs_n (e.g. serial + 3 thread counts + 2 GPU precisions is already 6), and
+  --backends and --n keep only those backends and particle counts in both plots. It warns
   if one label mixes git commits or CPUs, since their medians would be blended.
 
 Exit codes: 0 ok, 1 a run failed or bad input, 2 bad command line.
@@ -86,6 +91,9 @@ TEXT = "#0b0b0b"
 TEXT_SECONDARY = "#52514e"
 GRID = "#e4e3df"
 
+# CPU backends that take an OpenMP thread count and schedule.
+CPU_THREADED = ("omp", "bh")
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_PLANET_SIM = os.path.join(REPO, "build", "release", "planet_sim")
 
@@ -123,15 +131,18 @@ def word_list(choices):
 
 
 def schedule_list(text):
-    """OMP_SCHEDULE kinds: static, dynamic, guided or auto. A chunk size is written
+    """OMP_SCHEDULE kinds: static, dynamic, guided or auto, or 'default' (leave
+    OMP_SCHEDULE unset, so each loop uses its own default). A chunk size is written
     'dynamic:64' here (',' separates the list); it becomes OMP_SCHEDULE=dynamic,64."""
     values = text.split(",")
     for v in values:
         kind, _, chunk = v.partition(":")
+        if v == "default":
+            continue
         if kind not in ("static", "dynamic", "guided", "auto") or (chunk and not chunk.isdigit()):
             raise argparse.ArgumentTypeError(
-                f"schedules are static, dynamic, guided or auto, with an optional ':chunk' "
-                f"(e.g. dynamic:64), got '{v}'")
+                f"schedules are default, static, dynamic, guided or auto, with an optional "
+                f"':chunk' (e.g. dynamic:64), got '{v}'")
     if len(set(values)) != len(values):
         raise argparse.ArgumentTypeError(f"schedules repeat in '{text}'")
     return values
@@ -146,10 +157,10 @@ def settings(args):
         for backend in args.backends:
             if backend == "serial":
                 out.append(("serial", n, 1, "", "double"))
-            elif backend == "omp":
+            elif backend in CPU_THREADED:
                 for t in args.threads:
                     for s in args.schedules:
-                        out.append(("omp", n, t, s, "double"))
+                        out.append((backend, n, t, s, "double"))
             else:
                 for prec in args.gpu_precision:
                     out.append(("hip", n, 0, "", prec))
@@ -281,14 +292,14 @@ def command(args, backend, n, precision):
 
 def pinning(args, backend):
     """What the run's threads were pinned to: only CPU backends get pinned."""
-    return "close/cores" if backend in ("serial", "omp") and not args.no_pin else "none"
+    return "close/cores" if backend != "hip" and not args.no_pin else "none"
 
 
 def environment(args, backend, threads, schedule):
     env = {k: v for k, v in os.environ.items() if not k.startswith(OMP_PREFIXES)}
-    if backend in ("serial", "omp"):
+    if backend != "hip":
         env["OMP_NUM_THREADS"] = str(threads)
-        if backend == "omp":
+        if backend in CPU_THREADED and schedule != "default":
             env["OMP_SCHEDULE"] = schedule.replace(":", ",")
         if pinning(args, backend) != "none":
             env["OMP_PROC_BIND"] = "close"
@@ -466,21 +477,26 @@ def medians(rows):
 def series_differences(keys):
     """Which fields differ between the series, so names only mention those. Only OpenMP
     runs have a schedule, so serial's and the GPU's empty one doesn't count, and only CPU
-    runs are pinned, so the GPU's 'none' doesn't either."""
+    runs are pinned, so the GPU's 'none' doesn't either. 'barnes_hut' says a Barnes-Hut
+    series is present, so the OpenMP ones are named all-pairs to tell the two apart."""
     cpu = [k for k in keys if k.backend != "hip"]
     return {"label": len({k.label for k in keys}) > 1,
             "workload": len({k.workload for k in keys}) > 1,
-            "schedule": len({k.schedule for k in keys if k.backend == "omp"}) > 1,
+            "schedule": len({k.schedule for k in keys if k.backend in CPU_THREADED}) > 1,
             "pinning": len({k.pinning for k in cpu}) > 1,
-            "steps": len({k.steps for k in keys}) > 1}
+            "steps": len({k.steps for k in keys}) > 1,
+            "barnes_hut": any(k.backend == "bh" for k in keys)}
 
 
 def series_name(key, varies, show_threads=True):
     """Short legend text for a Series, naming only the parts that differ between series."""
     if key.backend == "serial":
         name = "serial"
-    elif key.backend == "omp":
-        name = "OpenMP"
+    elif key.backend in CPU_THREADED:
+        if key.backend == "bh":
+            name = "Barnes-Hut"
+        else:
+            name = "all-pairs OpenMP" if varies.get("barnes_hut") else "OpenMP"
         if show_threads:
             name += f" {key.threads} thread{'s' if key.threads != 1 else ''}"
         if varies["schedule"]:
@@ -508,12 +524,12 @@ def n_label(n):
 
 
 def speedup_curves(med):
-    """{(Series without threads, n): {threads: speedup}} for OpenMP: each N's time on 1
-    OpenMP thread divided by its time on t threads. Only curves that have a 1-thread run
-    and at least one other thread count."""
+    """{(Series without threads, n): {threads: speedup}} for the threaded backends (omp
+    and bh, each its own curve): each N's time on 1 thread divided by its time on t
+    threads. Only curves that have a 1-thread run and at least one other thread count."""
     times = {}
     for (key, n), t in med.items():
-        if key.backend == "omp":
+        if key.backend in CPU_THREADED:
             times.setdefault((key._replace(threads=0), n), {})[key.threads] = t
     return {k: {t: v[1] / v[t] for t in sorted(v)} for k, v in times.items()
             if 1 in v and len(v) >= 2}
@@ -534,15 +550,15 @@ def plot_time_vs_n(med, out, title, keep_threads):
 
     series = {}
     for (key, n), t in med.items():
-        if key.backend == "omp" and keep_threads and key.threads not in keep_threads:
+        if key.backend in CPU_THREADED and keep_threads and key.threads not in keep_threads:
             continue
         series.setdefault(key, {})[n] = t
     series = {k: v for k, v in series.items() if len(v) >= 2}
     if not series:
         return "needs 2+ values of N for at least one backend"
     if len(series) > len(SERIES_COLORS):
-        raise BenchError(f"{len(series)} lines in time_vs_n is too many to tell apart; keep at "
-                         f"most {len(SERIES_COLORS)} (e.g. --threads 1,6)")
+        return (f"{len(series)} lines is too many to tell apart; keep at most "
+                f"{len(SERIES_COLORS)} (e.g. --threads 1,6 or --backends)")
     keys = sorted(series, key=lambda k: (k.backend != "serial", k.backend == "hip", k.threads,
                                          k.precision, k.schedule, k.pinning, k.steps,
                                          k.workload, k.label))
@@ -574,11 +590,12 @@ def plot_speedup(med, out, title):
     if not curves:
         return "needs OpenMP runs at threads=1 and at least one other thread count"
     if len(curves) > len(SERIES_COLORS):
-        raise BenchError(f"{len(curves)} lines in speedup is too many to tell apart; keep at "
-                         f"most {len(SERIES_COLORS)} values of N")
-    keys = sorted(curves, key=lambda k: (k[1], k[0].schedule, k[0].pinning, k[0].steps,
-                                         k[0].workload, k[0].label))
+        return (f"{len(curves)} lines is too many to tell apart; keep at most "
+                f"{len(SERIES_COLORS)} (e.g. --n 8000,64000 or --backends)")
+    keys = sorted(curves, key=lambda k: (k[0].backend, k[1], k[0].schedule, k[0].pinning,
+                                         k[0].steps, k[0].workload, k[0].label))
     varies = series_differences([k[0] for k in keys])
+    one_backend = len({k[0].backend for k in keys}) == 1
     fig, (ax_s, ax_e) = plt.subplots(1, 2, figsize=(10, 4.5), dpi=100)
     for ax in (ax_s, ax_e):
         style(ax)
@@ -592,7 +609,11 @@ def plot_speedup(med, out, title):
         series, n = key
         ts = sorted(curves[key])
         speedup = [curves[key][t] for t in ts]
-        rest = series_name(series, varies, show_threads=False)[len("OpenMP"):]
+        name = series_name(series, varies, show_threads=False)
+        if one_backend:  # e.g. "OpenMP dynamic" -> " dynamic"; the axis names the backend
+            rest = name[len("OpenMP" if series.backend == "omp" else "Barnes-Hut"):]
+        else:
+            rest = ", " + name
         ax_s.plot(ts, speedup, color=color, linewidth=2, marker="o", markersize=6,
                   label=f"N = {n:,}{rest}")
         ax_e.plot(ts, [100.0 * s / t for s, t in zip(speedup, ts)], color=color, linewidth=2,
@@ -622,6 +643,12 @@ def plot(args):
     if not os.path.isdir(args.out):
         raise BenchError(f"output folder '{args.out}' doesn't exist")
     rows = load_results(args.results)
+    if args.backends:
+        rows = [r for r in rows if r["backend"] in args.backends]
+    if args.n:
+        rows = [r for r in rows if r["n"] in args.n]
+    if not rows:
+        raise BenchError("no rows left after --backends/--n")
     for warning in mixed_labels(rows):
         print(f"bench.py: warning: {warning}", file=sys.stderr)
     med = medians(rows)
@@ -651,10 +678,11 @@ def main(argv):
                                         "may include a launcher, e.g. 'python3 fake.py'")
     r.add_argument("--n", type=int_list, help="cloud sizes, e.g. 1000,2000,4000")
     r.add_argument("--config", help="time a config file's run instead of the cloud")
-    r.add_argument("--backends", type=word_list(("serial", "omp", "hip")), default=["serial", "omp"])
+    r.add_argument("--backends", type=word_list(("serial", "omp", "bh", "hip")),
+                   default=["serial", "omp"])
     r.add_argument("--threads", type=int_list, default=[1], help="OpenMP thread counts")
-    r.add_argument("--schedules", type=schedule_list, default=["static"],
-                   help="OMP_SCHEDULE values for OpenMP runs")
+    r.add_argument("--schedules", type=schedule_list, default=["default"],
+                   help="OMP_SCHEDULE values for omp and bh runs (default: leave it unset)")
     r.add_argument("--gpu-precision", type=word_list(("float", "double")), default=["float"])
     r.add_argument("--steps", type=int, default=20, help="steps timed per run (default 20)")
     r.add_argument("--repeats", type=int, default=3, help="interleaved rounds (default 3)")
@@ -670,6 +698,9 @@ def main(argv):
     p.add_argument("--title", help="plot title")
     p.add_argument("--threads", type=int_list,
                    help="OpenMP thread counts to keep in time_vs_n (at most 6 lines fit)")
+    p.add_argument("--backends", type=word_list(("serial", "omp", "bh", "hip")),
+                   help="backends to keep in both plots")
+    p.add_argument("--n", type=int_list, help="particle counts to keep in both plots")
     args = parser.parse_args(argv)
     if args.cmd == "run" and (args.steps < 1 or args.repeats < 1 or not args.timeout > 0):
         parser.error("--steps and --repeats need values >= 1 and --timeout > 0")

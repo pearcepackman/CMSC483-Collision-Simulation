@@ -28,7 +28,8 @@ backend = opt("--backend")
 n = int(opt("--n", "0")) if "--n" in a else 777  # a config's N
 steps = int(opt("--steps"))
 prec = opt("--gpu-precision", "float") if backend == "hip" else "double"
-threads = {"serial": 1, "omp": int(os.environ.get("OMP_NUM_THREADS", "4")), "hip": 0}[backend]
+threads = {"serial": 1, "omp": int(os.environ.get("OMP_NUM_THREADS", "4")),
+           "bh": int(os.environ.get("OMP_NUM_THREADS", "4")), "hip": 0}[backend]
 log = os.environ.get("FAKE_LOG")
 if log:
     with open(log, "a") as f:
@@ -168,6 +169,43 @@ class BenchTest(unittest.TestCase):
         self.assertIn(("omp", 2000, 2, "dynamic", "double"), s)
         self.assertIn(("hip", 1000, 0, "", "float"), s)
 
+    def test_barnes_hut_runs_like_openmp(self):
+        # bh (#35) takes threads and schedules like omp, and gets the same environment.
+        ns = argparse.Namespace(n=[1000], config=None, backends=["omp", "bh"], threads=[1, 4],
+                                schedules=["static", "dynamic"], gpu_precision=["float"])
+        s = bench.settings(ns)
+        self.assertEqual(len(s), 2 * 2 * 2)
+        self.assertIn(("bh", 1000, 4, "dynamic", "double"), s)
+        code, _, err, path = self.run_bench(["--n", "500", "--backends", "bh", "--threads", "3",
+                                             "--schedules", "guided", "--repeats", "1"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.calls()[0]["env"], {"OMP_NUM_THREADS": "3", "OMP_SCHEDULE": "guided",
+                                                  "OMP_PROC_BIND": "close", "OMP_PLACES": "cores"})
+        row = self.rows(path)[0]
+        self.assertEqual((row["backend"], row["threads"], row["schedule"], row["pinning"]),
+                         ("bh", "3", "guided", "close/cores"))
+        same = {"label": False, "workload": False, "schedule": False, "pinning": False,
+                "steps": False}
+        self.assertEqual(bench.series_name(series(backend="bh", threads=4), same),
+                         "Barnes-Hut 4 threads")
+        # Next to a Barnes-Hut line, OpenMP is named as the all-pairs method.
+        both = bench.series_differences([series(backend="bh"), series(backend="omp")])
+        self.assertEqual(bench.series_name(series(threads=16), both),
+                         "all-pairs OpenMP 16 threads")
+        alone = bench.series_differences([series(threads=1), series(threads=16)])
+        self.assertEqual(bench.series_name(series(threads=16), alone), "OpenMP 16 threads")
+        # Schedules differ between bh series: named.
+        self.assertTrue(bench.series_differences([series(backend="bh"),
+                                                  series(backend="bh", schedule="dynamic")])
+                        ["schedule"])
+        # Speedup curves: one per backend.
+        med = {(series(threads=1), 1000): 8.0, (series(threads=4), 1000): 2.0,
+               (series(backend="bh", threads=1), 1000): 1.0,
+               (series(backend="bh", threads=4), 1000): 0.5}
+        curves = bench.speedup_curves(med)
+        self.assertEqual(curves[(series(threads=0), 1000)], {1: 1.0, 4: 4.0})
+        self.assertEqual(curves[(series(backend="bh", threads=0), 1000)], {1: 1.0, 4: 2.0})
+
     def test_parses_the_bench_line(self):
         got = bench.parse_bench_output(
             "noise\nbench backend=omp n=5000 threads=6 steps=20 seconds_per_step=0.0121 "
@@ -175,7 +213,8 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(got, {"backend": "omp", "n": 5000, "threads": 6, "steps": 20,
                                "seconds_per_step": 0.0121, "precision": "double"})
         for bad in ["", "ran 20 steps", "bench backend=omp n=5\n",
-                    "bench backend=omp n=5 threads=1 steps=2 seconds_per_step=1 precision=double\n" * 2]:
+                    "bench backend=omp n=5 threads=1 steps=2 seconds_per_step=1 "
+                    "precision=double\n" * 2]:
             with self.assertRaises(bench.BenchError, msg=bad):
                 bench.parse_bench_output(bad)
         self.assertEqual(bench.gpu_model("x\nplanet_sim: hip device: RX 9060 XT (gfx1200)\n"),
@@ -192,9 +231,13 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(bench.failure_reason(""), "(nothing on stderr)")
 
     def test_command_line_errors_exit_2(self):
-        for extra in (["--n", "0"], ["--n", "10,10"], ["--n", "abc"], ["--n", "10", "--steps", "0"],
-                      ["--n", "10", "--schedules", "fast"], ["--n", "10", "--schedules", "dynamic:x"],
-                      ["--n", "10", "--backends", "cuda"], ["--n", "10", "--repeats", "0"],
+        for extra in (["--n", "0"], ["--n", "10,10"], ["--n", "abc"],
+                      ["--n", "10", "--steps", "0"],
+                      ["--n", "10", "--schedules", "fast"],
+                      ["--n", "10", "--schedules", "dynamic:x"],
+                      ["--n", "10", "--schedules", "default:4"],
+                      ["--n", "10", "--backends", "cuda"], ["--n", "10", "--backends", "BH"],
+                      ["--n", "10", "--repeats", "0"],
                       ["--n", "10", "--timeout", "0"]):
             code, _, _, _ = self.run_bench(extra)
             self.assertEqual(code, 2, extra)
@@ -321,7 +364,9 @@ class BenchTest(unittest.TestCase):
         code, _, err, path = self.run_bench(["--n", "500", "--backends", "omp", "--threads", "2",
                                              "--repeats", "1", "--no-pin"])
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.calls()[0]["env"], {"OMP_NUM_THREADS": "2", "OMP_SCHEDULE": "static"})
+        # No --schedules: OMP_SCHEDULE stays unset, so the loop uses its own default.
+        self.assertEqual(self.calls()[0]["env"], {"OMP_NUM_THREADS": "2"})
+        self.assertEqual(self.rows(path)[0]["schedule"], "default")
         self.assertEqual(self.rows(path)[0]["pinning"], "none")
 
     def test_config_workload(self):
@@ -404,7 +449,8 @@ class BenchTest(unittest.TestCase):
         self.assertIn("can't run", err)
 
     def test_output_rules(self):
-        code, _, err, path = self.run_bench(["--n", "500", "--backends", "serial", "--repeats", "1"])
+        code, _, err, path = self.run_bench(
+            ["--n", "500", "--backends", "serial", "--repeats", "1"])
         self.assertEqual(code, 0, err)
         code, _, err, _ = self.run_bench(["--n", "500", "--backends", "serial", "--repeats", "1"])
         self.assertEqual(code, 1)
@@ -564,11 +610,34 @@ class BenchTest(unittest.TestCase):
         path = self.write_results("many.csv", rows)
         out = os.path.join(self.dir, "plots")
         os.mkdir(out)
-        code, _, err = self.bench(["plot", path, "-o", out])
-        self.assertEqual(code, 1)
-        self.assertIn("too many", err)
-        code, _, err = self.bench(["plot", path, "-o", out, "--threads", "1,8"])
+        # Too many lines skips that plot (with the reason); the other one is still made.
+        code, stdout, err = self.bench(["plot", path, "-o", out])
         self.assertEqual(code, 0, err)
+        self.assertIn("skipped time_vs_n.png: 8 lines is too many", stdout)
+        self.assertIn("speedup.png", stdout)
+        code, stdout, err = self.bench(["plot", path, "-o", out, "--threads", "1,8"])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("skipped", stdout)
+        # Nothing drawable at all is still an error.
+        one = self.write_results(
+            "one.csv", [r for r in rows if r["n"] == 1000 and r["threads"] == 1])
+        code, _, err = self.bench(["plot", one, "-o", out])
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to plot", err)
+
+    def test_plot_filters(self):
+        # --backends and --n keep only those rows; nothing left is an error.
+        path = self.write_results("f.csv", self.sweep_rows())
+        out = os.path.join(self.dir, "plots")
+        os.mkdir(out)
+        code, stdout, err = self.bench(["plot", path, "-o", out, "--backends", "omp",
+                                        "--n", "1000"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("skipped time_vs_n.png", stdout)  # one N left
+        self.assertIn("speedup.png", stdout)
+        code, _, err = self.bench(["plot", path, "-o", out, "--backends", "bh"])
+        self.assertEqual(code, 1)
+        self.assertIn("no rows left", err)
 
     def test_plot_rejects_bad_files(self):
         out = os.path.join(self.dir, "plots")
