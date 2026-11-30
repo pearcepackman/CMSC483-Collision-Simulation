@@ -44,3 +44,10 @@ std::size_t cell_table_size(std::size_t n);
 // Reuses grid's arrays (they only grow), so calling it every step allocates nothing
 // after the first call.
 void build_cell_list(const Particles &p, double cell_size, std::size_t table_size, CellList &grid);
+
+// The same grid as build_cell_list (identical start, order, cx/cy/cz and slot, so
+// results don't depend on the thread count), with each particle's cell and slot computed
+// on OpenMP threads (#27). The counting sort that follows stays on one thread: a fully
+// parallel sort with per-thread counts measured slower (docs/notes.md).
+void build_cell_list_omp(const Particles &p, double cell_size, std::size_t table_size,
+                         CellList &grid);

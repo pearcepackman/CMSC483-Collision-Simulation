@@ -14,7 +14,13 @@ void compute_accelerations(Particles &p, const SimParams &params, Backend backen
 #endif
     compute_gravity(p, params, backend);
     if (params.contact_enabled) {
-        compute_contact_grid(p, params); // also sets heat_rate
+        // Also sets heat_rate. The omp backend splits contact across threads too (#27), so
+        // "serial" stays one thread for the whole step and "omp" parallelizes all of it.
+        if (backend == BACKEND_OMP) {
+            compute_contact_grid_omp(p, params);
+        } else {
+            compute_contact_grid(p, params);
+        }
     } else {
         for (std::size_t i = 0; i < p.size(); ++i) {
             p.heat_rate[i] = 0.0; // only contact heats, so no stale rate from earlier

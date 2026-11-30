@@ -22,9 +22,9 @@ run
   and KMP_* setting from your shell is removed first, so it can't change a run behind
   the CSV's back (an OMP_THREAD_LIMIT of 2 would make a "4 thread" row run 2).
   --schedules sets OMP_SCHEDULE (dynamic:64 means OMP_SCHEDULE=dynamic,64, a chunk of
-  64). It only changes loops written with schedule(runtime); the gravity loop is
-  schedule(static) today, so the column is recorded but has no effect until a loop
-  reads it (#27, #35).
+  64). It only changes loops written with schedule(runtime): the OpenMP contact loop
+  reads it (#27; without OMP_SCHEDULE it uses dynamic,64), while the gravity loop is
+  schedule(static) and ignores it. omp runs always get OMP_SCHEDULE (default static).
   Repeats are interleaved: round 1 runs every setting once, then round 2, and so on, so
   CPU clock changes (boost, heat, other programs) hit all settings alike instead of
   biasing whichever ran last. Every run is checked (exit code, exactly one bench line,
