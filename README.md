@@ -20,11 +20,15 @@ One simulation step (all forces plus the integrator), `planet_sim --bench` on a 
 | Cloud, 10,000 particles | 287 | 52.7 | 2.1 | 137x | 25x |
 | Cloud, 50,000 particles | 7,198 | 1,271 | 29 | 248x | 44x |
 
-OpenMP scales almost perfectly up to the 6 physical cores:
+Time per step from 1,000 to 100,000 particles on every backend (mean of 3 runs, standard deviation as error bars):
 
-![OpenMP speedup](docs/figures/fig_openmp_speedup.png)
+![Time per step against N on every backend](docs/figures/fig_pc_time_vs_n.png)
 
-The GPU computes gravity, contact and heat in one kernel in single precision (`--gpu-precision double` gives the exact reference). Single precision is what makes it fast: this card runs double about 13 times slower. The full history, with screenshots, is in [docs/progress.md](docs/progress.md).
+OpenMP scales perfectly up to the 6 physical cores (6.09x), and the Amdahl fit puts the serial part at 2.5%:
+
+![OpenMP speedup and efficiency](docs/figures/fig_pc_speedup.png)
+
+The GPU computes gravity, contact and heat in one kernel in single precision (`--gpu-precision double` gives the exact reference). Single precision is what makes it fast: this card runs double 15 to 20 times slower at large N. The measurements and what they show are in [docs/notes.md](docs/notes.md) (Scaling results). The full history, with screenshots, is in [docs/progress.md](docs/progress.md).
 
 ## What a collision looks like
 
@@ -55,7 +59,7 @@ The first plan ran in milestones M0 to M6 plus the viewer. On Nov 20 we re-plann
 | M0 to M2: build, CI, serial physics, first collision | Done: gravity, leapfrog, planets with relaxation, soft-sphere contact with heat, scenario files, frame output and video, an energy log that counts every term, conservation tests and a CI smoke collision |
 | Parallel backends so far | Done: OpenMP gravity (~6x on 6 cores), grid contact (33x faster than all pairs at 32k particles), a first GPU kernel, and the live viewer with serial/OpenMP/GPU switching |
 | F1: Fast + measured (Nov 27) | Done: float + tiled GPU kernel with contact and heat in the kernel (1.1 ms per step at 4,000 particles vs 52.5 ms serial) and the benchmark harness (`scripts/bench.py`: a CSV row per run with the hardware it ran on, and plots), and grid contact on OpenMP threads (about 13x at 64k particles on 16 threads on the laptop, with a dynamic schedule) |
-| F2: Showpiece (Dec 6) | In progress. Done: layered planets with iron cores, the glow viewer with heat and material colors, impact analysis (remnant, disk, escaping mass), replay of recorded runs and video export, the Theia-style and grazing impact scenarios (a 2.0% disk in the Theia run), and Barnes-Hut tree gravity (`--backend bh`: 27x faster than all pairs at 128k particles on 16 threads, with a scheduling study), and the scaling plots on Kyle's laptop (time per step to 100k particles, OpenMP strong scaling with an Amdahl's-law fit, and each step split into gravity and contact time). Left: the same plots with the GPU on Pearce's PC |
+| F2: Showpiece (Dec 6) | Done: layered planets with iron cores, the glow viewer with heat and material colors, impact analysis (remnant, disk, escaping mass), replay of recorded runs and video export, the Theia-style and grazing impact scenarios (a 2.0% disk in the Theia run), and Barnes-Hut tree gravity (`--backend bh`: 27x faster than all pairs at 128k particles on 16 threads, with a scheduling study), and the scaling plots, measured on Kyle's laptop and on Pearce's PC with the GPU (time per step to 100k particles with error bars, OpenMP strong scaling with an Amdahl's-law fit, each step split into gravity and contact time, and Barnes-Hut against the GPU) |
 | F3: Presentation (Dec 10) | Not started: slides, final README and demo video, Q&A rehearsal |
 
 Full plan: [PLAN.md](PLAN.md).
