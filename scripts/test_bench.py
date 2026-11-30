@@ -62,6 +62,11 @@ if mode == "wrong_backend":
     backend = "serial" if backend != "serial" else "omp"
 line = (f"bench backend={backend} n={n} threads={threads} steps={steps} "
         f"seconds_per_step={seconds:.6g} precision={prec}")
+# The time split (#34): contact only in a config (the cloud has none), slower on one thread.
+contact = 0.0 if "--config" not in a else (0.5 if "--serial-contact" in a else 0.2)
+if mode != "oldline":
+    line += (f" gravity_seconds_per_step={0.4 * seconds:.6g}"
+             f" contact_seconds_per_step={contact * seconds:.6g}")
 if mode == "noline":
     line = "ran something"
 if mode == "garbled":
@@ -107,8 +112,9 @@ BogoMIPS\t: 48.00
 
 
 def series(backend="omp", threads=4, label="box", workload="cloud", precision="double",
-           schedule="static", pinning="close/cores", steps=20):
-    return bench.Series(label, workload, backend, precision, schedule, threads, pinning, steps)
+           schedule="static", pinning="close/cores", steps=20, contact="default"):
+    return bench.Series(label, workload, backend, precision, schedule, threads, pinning, steps,
+                        contact)
 
 
 class BenchTest(unittest.TestCase):
@@ -210,8 +216,16 @@ class BenchTest(unittest.TestCase):
         got = bench.parse_bench_output(
             "noise\nbench backend=omp n=5000 threads=6 steps=20 seconds_per_step=0.0121 "
             "precision=double\n")
+        # A planet_sim older than #34 has no time split: None, not 0.
         self.assertEqual(got, {"backend": "omp", "n": 5000, "threads": 6, "steps": 20,
-                               "seconds_per_step": 0.0121, "precision": "double"})
+                               "seconds_per_step": 0.0121, "precision": "double",
+                               "gravity_seconds_per_step": None,
+                               "contact_seconds_per_step": None})
+        got = bench.parse_bench_output(
+            "bench backend=bh n=500 threads=4 steps=3 seconds_per_step=0.01 precision=double "
+            "gravity_seconds_per_step=0.006 contact_seconds_per_step=0\n")
+        self.assertEqual((got["gravity_seconds_per_step"], got["contact_seconds_per_step"]),
+                         (0.006, 0.0))
         for bad in ["", "ran 20 steps", "bench backend=omp n=5\n",
                     "bench backend=omp n=5 threads=1 steps=2 seconds_per_step=1 "
                     "precision=double\n" * 2]:
@@ -322,6 +336,10 @@ class BenchTest(unittest.TestCase):
             self.assertEqual(r["steps"], "7")
             self.assertTrue(r["planet_sim"].startswith(self.fake + " (built "), r["planet_sim"])
             self.assertGreater(float(r["seconds_per_step"]), 0.0)
+            self.assertAlmostEqual(float(r["gravity_seconds_per_step"]),
+                                   0.4 * float(r["seconds_per_step"]), places=12)
+            self.assertEqual(r["contact_seconds_per_step"], "0")  # the cloud: no contact
+            self.assertEqual(r["contact"], "default")
             self.assertGreaterEqual(int(r["logical_cpus"]), 1)
             if r["backend"] == "hip":
                 self.assertEqual(r["gpu_model"], "Fake GPU 9000 (gfx1200)")
@@ -562,14 +580,19 @@ class BenchTest(unittest.TestCase):
                               differ),
             "OpenMP 6 threads dynamic, unpinned, 200 steps, config:head_on.cfg (Pearce PC)")
 
-    def test_plot_writes_both_figures(self):
-        path = self.write_results("p.csv", self.sweep_rows())
+    def test_plot_writes_every_figure(self):
+        rows = self.sweep_rows()
+        for r in rows:
+            r["gravity_seconds_per_step"] = 0.6 * r["seconds_per_step"]
+            r["contact_seconds_per_step"] = 0.3 * r["seconds_per_step"]
+        path = self.write_results("p.csv", [r for r in rows if r["n"] == 1000] +
+                                  [r for r in self.sweep_rows() if r["n"] != 1000])
         out = os.path.join(self.dir, "plots")
         os.mkdir(out)
         code, stdout, err = self.bench(["plot", path, "-o", out, "--title", "test"])
         self.assertEqual(code, 0, err)
         self.assertNotIn("warning", err)
-        for name in ("time_vs_n.png", "speedup.png"):
+        for name in ("time_vs_n.png", "speedup.png", "breakdown.png"):
             with open(os.path.join(out, name), "rb") as f:
                 self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n", name)
             self.assertIn(name, stdout)
@@ -617,7 +640,8 @@ class BenchTest(unittest.TestCase):
         self.assertIn("speedup.png", stdout)
         code, stdout, err = self.bench(["plot", path, "-o", out, "--threads", "1,8"])
         self.assertEqual(code, 0, err)
-        self.assertNotIn("skipped", stdout)
+        self.assertNotIn("skipped time_vs_n", stdout)
+        self.assertNotIn("skipped speedup", stdout)
         # Nothing drawable at all is still an error.
         one = self.write_results(
             "one.csv", [r for r in rows if r["n"] == 1000 and r["threads"] == 1])
@@ -657,6 +681,133 @@ class BenchTest(unittest.TestCase):
         code, _, err = self.bench(["plot", broken, "-o", out])
         self.assertEqual(code, 1)
         self.assertIn("isn't a number", err)
+
+
+    # ---- the time split and serial contact (#34) ----
+
+    def test_serial_contact_runs(self):
+        cfg = os.path.join(self.dir, "head_on.cfg")
+        with open(cfg, "w") as f:
+            f.write("# fake\n")
+        code, _, err, path = self.run_bench(["--config", cfg, "--backends", "serial,omp,bh",
+                                             "--threads", "2", "--serial-contact",
+                                             "--repeats", "1"])
+        self.assertEqual(code, 0, err)
+        # Only omp and bh change: serial is one thread anyway.
+        flagged = {c["argv"][c["argv"].index("--backend") + 1]: "--serial-contact" in c["argv"]
+                   for c in self.calls()}
+        self.assertEqual(flagged, {"serial": False, "omp": True, "bh": True})
+        got = {r["backend"]: (r["contact"], float(r["contact_seconds_per_step"]))
+               for r in self.rows(path)}
+        self.assertEqual(got["serial"][0], "default")
+        self.assertEqual(got["omp"][0], "serial")
+        self.assertGreater(got["omp"][1], 0.0)
+        # The parallel-contact runs are new settings for --resume, not repeats of these.
+        code, out, err, _ = self.run_bench(["--config", cfg, "--backends", "serial,omp,bh",
+                                            "--threads", "2", "--repeats", "1", "--resume"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 runs are already in", out)  # serial; omp and bh run again
+        rows = self.rows(path)
+        self.assertEqual(sorted((r["backend"], r["contact"]) for r in rows),
+                         [("bh", "default"), ("bh", "serial"), ("omp", "default"),
+                          ("omp", "serial"), ("serial", "default")])
+
+    def test_old_planet_sim_and_old_results(self):
+        # A planet_sim from before #34 prints no split: the columns stay empty.
+        os.environ["FAKE_MODE"] = "oldline"
+        code, _, err, path = self.run_bench(["--n", "100", "--backends", "omp", "--repeats", "1"])
+        self.assertEqual(code, 0, err)
+        row = self.rows(path)[0]
+        self.assertEqual((row["gravity_seconds_per_step"], row["contact_seconds_per_step"]),
+                         ("", ""))
+        # Results files written before #34 (fewer columns) still plot.
+        old = os.path.join(self.dir, "old.csv")
+        with open(old, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(bench.OLD_COLUMNS)
+            for t in (1, 2):
+                full = {c: "" for c in bench.OLD_COLUMNS}
+                full.update({"label": "box", "workload": "cloud", "backend": "omp",
+                             "precision": "double", "n": "1000", "threads": str(t),
+                             "schedule": "static", "pinning": "close/cores", "steps": "20",
+                             "repeat": "1", "seconds_per_step": str(1.0 / t)})
+                w.writerow([full[c] for c in bench.OLD_COLUMNS])
+        rows = bench.load_results([old])
+        self.assertEqual(rows[0]["contact"], "default")
+        self.assertIsNone(rows[0]["gravity_seconds_per_step"])
+        self.assertEqual(bench.breakdown(rows), {})
+        out = os.path.join(self.dir, "plots")
+        os.mkdir(out)
+        code, stdout, err = self.bench(["plot", old, "-o", out])
+        self.assertEqual(code, 0, err)
+        self.assertIn("wrote", stdout)
+        self.assertIn("skipped breakdown.png: needs rows with the gravity/contact time split",
+                      stdout)
+        # But --append can't mix the two layouts in one file.
+        code, _, err, _ = self.run_bench(["--n", "100", "--backends", "omp", "--append"],
+                                         out="old.csv")
+        self.assertEqual(code, 1)
+        self.assertIn("other columns", err)
+
+    def test_amdahl_fit(self):
+        # Exact Amdahl speedups give back their serial fraction.
+        for f in (0.0, 0.05, 0.3, 1.0):
+            s = {p: bench.amdahl_speedup(f, p) for p in (1, 2, 4, 8, 16)}
+            self.assertAlmostEqual(bench.amdahl_fit(s), f, places=12)
+        # Noisy: between the fractions each point alone gives (2 threads at 1.9x: 0.053;
+        # 4 threads at 3.2x: 0.083).
+        fit = bench.amdahl_fit({1: 1.0, 2: 1.9, 4: 3.2})
+        self.assertGreater(fit, 2.0 / 1.9 - 1.0)
+        self.assertLess(fit, (4.0 / 3.2 - 1.0) / 3.0)
+        # Superlinear speedup can't have a negative serial part; no 2+ threads, no fit.
+        self.assertEqual(bench.amdahl_fit({1: 1.0, 2: 2.5}), 0.0)
+        self.assertIsNone(bench.amdahl_fit({1: 1.0}))
+
+    def test_breakdown(self):
+        rows = []
+        for rep, (total, g, c) in enumerate([(1.0, 0.5, 0.3), (2.0, 0.6, 0.2), (3.0, 0.9, 0.9)]):
+            rows.append({"backend": "omp", "n": 4000, "threads": 8, "schedule": "",
+                         "repeat": rep + 1, "seconds_per_step": total,
+                         "gravity_seconds_per_step": g, "contact_seconds_per_step": c})
+        rows.append({"backend": "omp", "n": 4000, "threads": 8, "schedule": "", "repeat": 1,
+                     "contact": "serial", "seconds_per_step": 5.0,
+                     "gravity_seconds_per_step": 0.5, "contact_seconds_per_step": 4.0})
+        rows.append({"backend": "serial", "n": 4000, "threads": 1, "schedule": "", "repeat": 1,
+                     "seconds_per_step": 1.0, "gravity_seconds_per_step": 0.7,
+                     "contact_seconds_per_step": 0.4})  # rounding: parts over the total
+        got = bench.breakdown(bench.load_results([self.write_results("b.csv", rows)]))
+        # Medians of each part separately; the rest is what the median total leaves.
+        for want, have in zip((0.6, 0.3, 2.0 - 0.6 - 0.3),
+                              got[(series(threads=8, schedule=""), 4000)]):
+            self.assertAlmostEqual(have, want, places=12)
+        for want, have in zip((0.5, 4.0, 0.5),
+                              got[(series(threads=8, schedule="", contact="serial"), 4000)]):
+            self.assertAlmostEqual(have, want, places=12)
+        self.assertEqual(got[(series(backend="serial", threads=1, schedule=""), 4000)],
+                         (0.7, 0.4, 0.0))
+        # Named apart when contact differs between omp series.
+        varies = bench.series_differences(list(k[0] for k in got))
+        self.assertTrue(varies["contact"])
+        self.assertEqual(bench.series_name(series(threads=8, contact="serial"), varies),
+                         "OpenMP 8 threads, serial contact")
+        self.assertEqual(bench.series_name(series(threads=8), varies),
+                         "OpenMP 8 threads, parallel contact")
+        out = os.path.join(self.dir, "plots")
+        os.mkdir(out)
+        path = self.write_results("b.csv", rows)
+        code, stdout, err = self.bench(["plot", path, "-o", out])
+        self.assertEqual(code, 0, err)
+        self.assertIn("breakdown.png", stdout)
+        with open(os.path.join(out, "breakdown.png"), "rb") as f:
+            self.assertEqual(f.read(8), b"\x89PNG\r\n\x1a\n")
+        # Too many bars is skipped with the reason; --threads trims it.
+        many = [dict(rows[0], threads=t) for t in range(1, 10)]
+        path = self.write_results("many.csv", many)
+        code, stdout, err = self.bench(["plot", path, "-o", out])
+        self.assertIn("skipped breakdown.png: 9 bars is too many", stdout)
+        code, stdout, err = self.bench(["plot", path, "-o", out, "--threads", "1,8"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("wrote " + os.path.join(out, "breakdown.png"), stdout)
 
 
 if __name__ == "__main__":

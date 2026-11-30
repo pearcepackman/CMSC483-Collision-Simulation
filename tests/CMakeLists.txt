@@ -59,14 +59,18 @@ endfunction()
 
 add_cli_test(Cli.OrbitBench 0
     ARGS --scenario orbit --steps 1000 --bench
-    OUTPUT "bench backend=serial n=2 threads=1 steps=1000 seconds_per_step=[^ ]+ precision=double\n")
+    OUTPUT "bench backend=serial n=2 threads=1 steps=1000 seconds_per_step=[^ ]+ precision=double gravity_seconds_per_step=[^ ]+ contact_seconds_per_step=0\n")
 add_cli_test(Cli.CloudBenchOmp 0
     ARGS --scenario cloud --n 200 --steps 20 --backend omp --bench
     OUTPUT "bench backend=omp n=200 ")
 # Barnes-Hut (#35) end to end: CLI parsing, the backend, and the bench line's threads.
 add_cli_test(Cli.CloudBenchBh 0
     ARGS --scenario cloud --n 500 --steps 5 --backend bh --bench
-    OUTPUT "bench backend=bh n=500 threads=[1-9][0-9]* steps=5 seconds_per_step=[^ ]+ precision=double\n")
+    OUTPUT "bench backend=bh n=500 threads=[1-9][0-9]* steps=5 seconds_per_step=[^ ]+ precision=double ")
+# The time split (#34) on a real collision: contact is timed, and --serial-contact runs.
+add_cli_test(Cli.BenchSplitsGravityAndContact 0
+    ARGS --config ${PROJECT_SOURCE_DIR}/configs/smoke.cfg --steps 3 --backend omp --serial-contact --bench
+    OUTPUT "bench backend=omp n=500 .* gravity_seconds_per_step=[0-9][^ ]* contact_seconds_per_step=(0[.]0*)?[1-9][^ ]*\n")
 add_cli_test(Cli.BenchWritesNoFiles 0
     ARGS --scenario orbit --steps 10 --bench --out ${CMAKE_CURRENT_BINARY_DIR}/bench_out_must_not_exist
     MUST_NOT_EXIST ${CMAKE_CURRENT_BINARY_DIR}/bench_out_must_not_exist)
@@ -91,10 +95,10 @@ else()
     # The whole program on the GPU: device chosen, bench line, exit 0. Needs a GPU.
     add_cli_test(Cli.HipBackendRuns 0
         ARGS --scenario cloud --n 300 --steps 3 --backend hip --bench
-        OUTPUT "bench backend=hip n=300 threads=0 .* precision=float\n.*hip device: ") # stdout, then stderr
+        OUTPUT "bench backend=hip n=300 threads=0 .* precision=float .*\n.*hip device: ") # stdout, then stderr
     add_cli_test(Cli.HipBackendRunsInDouble 0
         ARGS --scenario cloud --n 300 --steps 3 --backend hip --gpu-precision double --bench
-        OUTPUT " precision=double\n")
+        OUTPUT " precision=double ")
     set_tests_properties(Cli.HipBackendRunsInDouble PROPERTIES LABELS gpu)
     set_tests_properties(Cli.HipBackendRuns PROPERTIES LABELS gpu)
 endif()

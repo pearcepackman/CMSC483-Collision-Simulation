@@ -100,11 +100,15 @@ int run(const CliOptions &cli) {
         // One line, easy for scripts/bench.py (#20) to parse. precision is the arithmetic
         // the forces used: double on the CPU backends, float or double on the GPU.
         double per_step = steps > 0 ? result.seconds / steps : 0.0;
+        double gravity_per_step = steps > 0 ? result.gravity_seconds / steps : 0.0;
+        double contact_per_step = steps > 0 ? result.contact_seconds / steps : 0.0;
         const bool gpu_float = opts.backend == BACKEND_HIP && !cli.gpu_double;
+        // gravity_ and contact_seconds_per_step are the parts of seconds_per_step spent in
+        // each force (#34); on hip both forces are one kernel, counted as gravity.
         std::printf("bench backend=%s n=%zu threads=%d steps=%d seconds_per_step=%.6g "
-                    "precision=%s\n",
+                    "precision=%s gravity_seconds_per_step=%.6g contact_seconds_per_step=%.6g\n",
                     backend_name(opts.backend), p.size(), threads, steps, per_step,
-                    gpu_float ? "float" : "double");
+                    gpu_float ? "float" : "double", gravity_per_step, contact_per_step);
     } else {
         std::printf("ran %d steps of %zu particles (%s, %d threads) in %.3f s\n", result.steps_done,
                     p.size(), backend_name(opts.backend), threads, result.seconds);

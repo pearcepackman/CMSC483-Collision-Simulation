@@ -80,6 +80,7 @@ RunResult run_simulation(Particles &p, const SimParams &params, const RunOptions
     }
     output(0);
 
+    reset_force_times(); // sim_init's evaluation is setup, like output(0): not timed
     double t0 = omp_get_wtime();
     for (int step = 1; step <= opts.steps && result.io_ok; ++step) {
         result.bad_particle = sim_step(p, params, opts.backend);
@@ -94,6 +95,9 @@ RunResult run_simulation(Particles &p, const SimParams &params, const RunOptions
         }
     }
     result.seconds = omp_get_wtime() - t0;
+    const ForceTimes times = force_times();
+    result.gravity_seconds = times.gravity;
+    result.contact_seconds = times.contact;
     return result;
 }
 

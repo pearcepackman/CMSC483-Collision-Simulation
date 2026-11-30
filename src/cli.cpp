@@ -43,7 +43,7 @@ const char *cli_usage() {
            "[--seed S])\n"
            "                  [--backend serial|omp|hip|bh] [--steps N] [--dt h] [--out <dir>]\n"
            "                  [--output-every k] [--gpu-precision float|double] [--bench] "
-           "[--help]\n"
+           "[--serial-contact] [--help]\n"
            "  --config        scenario file (flags given here override it); needs the config\n"
            "                  loader (#13), until then it stops with 'not implemented'\n"
            "  --scenario      built-in gravity-only setup: orbit, figure8, or cloud of N "
@@ -53,6 +53,8 @@ const char *cli_usage() {
            "  --gpu-precision precision of the hip backend: float (default, fast) or double\n"
            "                  (matches serial to ~1e-12); ignored by the other backends\n"
            "  --bench         time the step loop and print one 'bench ...' line; writes nothing\n"
+           "  --serial-contact  contact on one thread even for omp and bh (the setup before\n"
+           "                  parallel contact, for timing); the forces are the same\n"
            "exit codes: 0 ok, 1 usage or setup error, 2 simulation produced NaN/Inf\n";
 }
 
@@ -66,6 +68,10 @@ bool parse_cli(int argc, const char *const *argv, CliOptions *opts, std::string 
         }
         if (std::strcmp(flag, "--bench") == 0) {
             opts->bench = true;
+            continue;
+        }
+        if (std::strcmp(flag, "--serial-contact") == 0) {
+            opts->serial_contact = true;
             continue;
         }
         if (!takes_value(flag)) {
@@ -164,6 +170,9 @@ bool apply_overrides(const CliOptions &cli, bool from_config, SimParams *params,
     }
     if (cli.has_output_every) {
         *output_every = cli.output_every;
+    }
+    if (cli.serial_contact) {
+        params->serial_contact = true;
     }
     if (from_config && !cli.has_steps && *steps < 1) {
         *error = "the config sets no steps (add 'steps = N' or pass --steps N)";
