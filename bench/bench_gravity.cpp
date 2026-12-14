@@ -14,6 +14,7 @@
 #include <omp.h>
 
 #include "gravity.hpp"
+#include "timer.hpp"
 
 namespace {
 
@@ -57,9 +58,9 @@ struct Config {
 
 double time_once(Particles &p, const SimParams &params, const Config &c) {
     omp_set_num_threads(c.threads);
-    double t0 = omp_get_wtime();
+    double t0 = now_seconds();
     compute_gravity(p, params, c.backend);
-    return omp_get_wtime() - t0;
+    return now_seconds() - t0;
 }
 
 double median(std::vector<double> v) {

@@ -4,14 +4,13 @@
 #include <cstring>
 #include <random>
 
-#include <omp.h>
-
 #include "contact.hpp"
 #include "diagnostics.hpp"
 #include "forces.hpp"
 #include "init.hpp"
 #include "integrator.hpp"
 #include "io.hpp"
+#include "timer.hpp"
 
 std::size_t first_non_finite(const Particles &p) {
     for (std::size_t i = 0; i < p.size(); ++i) {
@@ -81,7 +80,7 @@ RunResult run_simulation(Particles &p, const SimParams &params, const RunOptions
     output(0);
 
     reset_force_times(); // sim_init's evaluation is setup, like output(0): not timed
-    double t0 = omp_get_wtime();
+    double t0 = now_seconds();
     for (int step = 1; step <= opts.steps && result.io_ok; ++step) {
         result.bad_particle = sim_step(p, params, opts.backend);
         result.steps_done = step;
@@ -94,7 +93,7 @@ RunResult run_simulation(Particles &p, const SimParams &params, const RunOptions
             output(step);
         }
     }
-    result.seconds = omp_get_wtime() - t0;
+    result.seconds = now_seconds() - t0;
     const ForceTimes times = force_times();
     result.gravity_seconds = times.gravity;
     result.contact_seconds = times.contact;
