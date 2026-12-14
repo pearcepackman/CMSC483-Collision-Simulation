@@ -1,8 +1,7 @@
 #include "forces.hpp"
 
-#include <omp.h>
-
 #include "contact.hpp"
+#include "timer.hpp"
 
 namespace {
 
@@ -25,19 +24,19 @@ bool contact_on_threads(Backend backend, const SimParams &params) {
 }
 
 void compute_accelerations(Particles &p, const SimParams &params, Backend backend) {
-    const double t0 = omp_get_wtime();
+    const double t0 = now_seconds();
 #ifdef SIM_HAVE_HIP
     if (backend == BACKEND_HIP) {
         // One GPU kernel does gravity, contact and heat_rate (#66): the all-pairs loop
         // already visits every pair, so contact costs almost nothing there, and nothing
         // is left running on one CPU thread.
         compute_forces_hip(p, params);
-        g_times.gravity += omp_get_wtime() - t0;
+        g_times.gravity += now_seconds() - t0;
         return;
     }
 #endif
     compute_gravity(p, params, backend);
-    const double t1 = omp_get_wtime();
+    const double t1 = now_seconds();
     g_times.gravity += t1 - t0;
     if (params.contact_enabled) {
         // Also sets heat_rate. The omp backend splits contact across threads too (#27), so
@@ -47,7 +46,7 @@ void compute_accelerations(Particles &p, const SimParams &params, Backend backen
         } else {
             compute_contact_grid(p, params);
         }
-        g_times.contact += omp_get_wtime() - t1;
+        g_times.contact += now_seconds() - t1;
     } else {
         for (std::size_t i = 0; i < p.size(); ++i) {
             p.heat_rate[i] = 0.0; // only contact heats, so no stale rate from earlier

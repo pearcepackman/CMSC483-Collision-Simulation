@@ -11,6 +11,7 @@
 #include "forces.hpp"
 #include "integrator.hpp"
 #include "sim.hpp"
+#include "timer.hpp"
 
 namespace {
 
@@ -704,6 +705,25 @@ TEST(Sim, ReportsWhereTheStepTimeGoes) {
     EXPECT_GT(r.gravity_seconds, 0.0);
     EXPECT_EQ(r.contact_seconds, 0.0);
     EXPECT_LE(r.gravity_seconds, r.seconds);
+}
+
+TEST(Sim, TimerResolvesWellUnderAMicrosecond) {
+    // Step and force times add up many short calls (a 2-particle gravity evaluation is a
+    // few ns). With a timer that ticks once per microsecond, as omp_get_wtime does in
+    // clang's OpenMP runtime, each call reads 0 and so does the sum: the clang CI job
+    // failed ReportsWhereTheStepTimeGoes that way. Read until the clock moves: the
+    // smallest step seen must be well under 1 us.
+    double smallest = 1.0;
+    for (int trial = 0; trial < 20; ++trial) {
+        const double a = now_seconds();
+        double b = now_seconds();
+        while (b == a) {
+            b = now_seconds();
+        }
+        smallest = std::fmin(smallest, b - a);
+    }
+    EXPECT_GT(smallest, 0.0);
+    EXPECT_LT(smallest, 7.5e-7); // libomp's clock never moves by less than 1e-6
 }
 
 TEST(Sim, StepTimesLeaveOutTheStartingForces) {

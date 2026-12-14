@@ -28,6 +28,7 @@
 #include "contact.hpp"
 #include "grid.hpp"
 #include "init.hpp"
+#include "timer.hpp"
 
 namespace {
 
@@ -73,13 +74,13 @@ double time_once(Particles &p, const SimParams &params, bool grid) {
     for (std::size_t i = 0; i < p.size(); ++i) {
         p.ax[i] = p.ay[i] = p.az[i] = 0.0;
     }
-    double t0 = omp_get_wtime();
+    double t0 = now_seconds();
     if (grid) {
         compute_contact_grid(p, params);
     } else {
         compute_contact_bruteforce(p, params);
     }
-    return omp_get_wtime() - t0;
+    return now_seconds() - t0;
 }
 
 double median(std::vector<double> v); // below
@@ -98,13 +99,13 @@ double time_grid(Particles &p, const SimParams &params, int threads) {
         for (std::size_t i = 0; i < p.size(); ++i) {
             p.ax[i] = p.ay[i] = p.az[i] = 0.0;
         }
-        double t0 = omp_get_wtime();
+        double t0 = now_seconds();
         if (threads > 0) {
             compute_contact_grid_omp(p, params);
         } else {
             compute_contact_grid(p, params);
         }
-        t = omp_get_wtime() - t0;
+        t = now_seconds() - t0;
     }
     return t;
 }
@@ -245,13 +246,13 @@ int time_threads(long n_max, int rounds, const std::vector<int> &threads, const 
                 }
                 double t = 0.0;
                 for (int call = 0; call < 2; ++call) { // as in time_grid: call 1 is timed
-                    double t0 = omp_get_wtime();
+                    double t0 = now_seconds();
                     if (v == 0) {
                         build_cell_list(base, 2.0 * 0.065, table, grids[v]);
                     } else {
                         build_cell_list_omp(base, 2.0 * 0.065, table, grids[v]);
                     }
-                    t = omp_get_wtime() - t0;
+                    t = now_seconds() - t0;
                 }
                 build[v].push_back(t);
             }
